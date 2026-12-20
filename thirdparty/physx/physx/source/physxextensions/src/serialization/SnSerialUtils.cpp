@@ -15,7 +15,7 @@ using namespace physx;
 namespace
 {
 
-#define SN_NUM_BINARY_PLATFORMS 9
+#define SN_NUM_BINARY_PLATFORMS 11
 const PxU32 sBinaryPlatformTags[SN_NUM_BINARY_PLATFORMS] =
 {
 	PX_MAKE_FOURCC('W','_','3','2'),
@@ -26,7 +26,9 @@ const PxU32 sBinaryPlatformTags[SN_NUM_BINARY_PLATFORMS] =
 	PX_MAKE_FOURCC('M','_','6','4'),
 	PX_MAKE_FOURCC('N','X','3','2'),
 	PX_MAKE_FOURCC('N','X','6','4'),
-	PX_MAKE_FOURCC('L','A','6','4')
+	PX_MAKE_FOURCC('L','A','6','4'),
+	PX_MAKE_FOURCC('A','_','3','2'),
+	PX_MAKE_FOURCC('A','_','6','4')
 };
 
 const char* sBinaryPlatformNames[SN_NUM_BINARY_PLATFORMS] =
@@ -39,7 +41,9 @@ const char* sBinaryPlatformNames[SN_NUM_BINARY_PLATFORMS] =
 	"mac64",
 	"switch32",
 	"switch64",
-	"linuxaarch64"
+	"linuxaarch64",
+	"android32",
+	"android64"
 };
 
 }
@@ -48,7 +52,11 @@ namespace physx { namespace Sn {
 
 PxU32 getBinaryPlatformTag()
 {
-#if PX_WINDOWS && PX_X86
+#if defined(__ANDROID__) && (PX_X86 || PX_ARM)
+	return sBinaryPlatformTags[9];
+#elif defined(__ANDROID__) && (PX_X64 || PX_A64)
+	return sBinaryPlatformTags[10];
+#elif PX_WINDOWS && PX_X86
 	return sBinaryPlatformTags[0];
 #elif PX_WINDOWS && PX_X64
 	return sBinaryPlatformTags[1];
