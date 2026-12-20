@@ -8,11 +8,32 @@ TEST_FORCE_LINK(test_physx_physics_server_3d)
 
 #ifndef PHYSICS_3D_DISABLED
 
+#include "core/object/callable_mp.h"
+#include "core/os/thread.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
 #include <cfloat>
 
 namespace TestPhysxPhysicsServer3D {
+
+static Vector<int> area_monitor_statuses;
+static bool area_monitor_callback_was_on_main_thread = false;
+
+static void record_area_monitor_event(int p_status, RID p_other, ObjectID p_instance_id, int p_other_shape, int p_self_shape) {
+	(void)p_other;
+	(void)p_instance_id;
+	(void)p_other_shape;
+	(void)p_self_shape;
+	area_monitor_statuses.push_back(p_status);
+	area_monitor_callback_was_on_main_thread = Thread::is_main_thread();
+}
+
+static void step_and_flush(PhysicsServer3D *p_server) {
+	p_server->step(1.0f / 60.0f);
+	p_server->sync();
+	p_server->flush_queries();
+	p_server->end_sync();
+}
 
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Joint parameter storage for each joint type") {
 	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
@@ -98,23 +119,217 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Bodies fall under gravity") {
 	RID dynamic_body = server->body_create();
 	server->body_set_space(dynamic_body, space);
 	server->body_set_mode(dynamic_body, PS3DE::BODY_MODE_RIGID);
+	server->body_set_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 10, 0)));
 
 	RID box_shape = server->box_shape_create();
 	server->body_add_shape(static_body, box_shape, Transform3D());
 	server->body_add_shape(dynamic_body, box_shape, Transform3D());
 
-	server->step(1.0f / 60.0f);
-	server->step(1.0f / 60.0f);
+	step_and_flush(server);
+	step_and_flush(server);
 
 	Variant state = server->body_get_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM);
 	Transform3D transform = state;
-	// The dynamic box starts at the origin; after one gravity step it must have
-	// fallen at least a bit.
-	CHECK(transform.origin.y > 0.0);
+	// The dynamic box starts above the static one and must move down under gravity.
+	CHECK(transform.origin.y < 10.0);
 
 	// free_space() frees the bodies; free the shape and the space.
 	server->free_rid(box_shape);
 	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shared shape updates rebuild every attached actor") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID shared_box = server->box_shape_create();
+
+	RID bodies[2] = { server->body_create(), server->body_create() };
+	const real_t body_positions[2] = { 0.0, 5.0 };
+	for (int i = 0; i < 2; i++) {
+		server->body_set_state(bodies[i], PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(body_positions[i], 0, 0)));
+		server->body_set_space(bodies[i], space);
+		server->body_add_shape(bodies[i], shared_box);
+	}
+
+	PhysicsDirectSpaceState3D *direct_state = server->space_get_direct_state(space);
+	REQUIRE(direct_state != nullptr);
+	PS3DT::ShapeResult results[4];
+	PS3DT::PointParameters query;
+	query.position = Vector3(0.75, 0, 0);
+	CHECK(direct_state->intersect_point(query, results, 4) == 0);
+	query.position = Vector3(5.75, 0, 0);
+	CHECK(direct_state->intersect_point(query, results, 4) == 0);
+
+	// Both actors share one shape RID. Editing it must invalidate and replace every
+	// PxShape instance, not only the first actor visited during the next refresh.
+	server->shape_set_data(shared_box, Vector3(1, 1, 1));
+	query.position = Vector3(0.75, 0, 0);
+	CHECK(direct_state->intersect_point(query, results, 4) == 1);
+	query.position = Vector3(5.75, 0, 0);
+	CHECK(direct_state->intersect_point(query, results, 4) == 1);
+
+	server->free_rid(space);
+	server->free_rid(shared_box);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Area monitoring is main-thread dispatched and independent of monitorable") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+	area_monitor_statuses.clear();
+	area_monitor_callback_was_on_main_thread = false;
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID sphere_shape = server->sphere_shape_create();
+	RID area = server->area_create();
+	server->area_set_space(area, space);
+	server->area_add_shape(area, sphere_shape);
+	server->area_set_monitorable(area, false);
+	server->area_set_monitor_callback(area, callable_mp_static(&record_area_monitor_event));
+
+	RID body = server->body_create();
+	server->body_set_space(body, space);
+	server->body_add_shape(body, sphere_shape);
+
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 1);
+	CHECK(area_monitor_statuses[0] == PS3DE::AREA_BODY_ADDED);
+	CHECK(area_monitor_callback_was_on_main_thread);
+
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(10, 0, 0)));
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 2);
+	CHECK(area_monitor_statuses[1] == PS3DE::AREA_BODY_REMOVED);
+	CHECK(area_monitor_callback_was_on_main_thread);
+
+	server->free_rid(space);
+	server->free_rid(sphere_shape);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Area override priority and direct state totals are honored") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID area_shape = server->box_shape_create();
+	server->shape_set_data(area_shape, Vector3(10, 10, 10));
+
+	RID high_priority_area = server->area_create();
+	server->area_set_space(high_priority_area, space);
+	server->area_add_shape(high_priority_area, area_shape);
+	server->area_set_param(high_priority_area, PS3DE::AREA_PARAM_PRIORITY, 10.0);
+	server->area_set_param(high_priority_area, PS3DE::AREA_PARAM_GRAVITY_OVERRIDE_MODE, PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE);
+	server->area_set_param(high_priority_area, PS3DE::AREA_PARAM_GRAVITY_VECTOR, Vector3(0, 1, 0));
+	server->area_set_param(high_priority_area, PS3DE::AREA_PARAM_GRAVITY, 2.0);
+	server->area_set_param(high_priority_area, PS3DE::AREA_PARAM_LINEAR_DAMP_OVERRIDE_MODE, PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE);
+	server->area_set_param(high_priority_area, PS3DE::AREA_PARAM_LINEAR_DAMP, 0.5);
+
+	RID low_priority_area = server->area_create();
+	server->area_set_space(low_priority_area, space);
+	server->area_add_shape(low_priority_area, area_shape);
+	server->area_set_param(low_priority_area, PS3DE::AREA_PARAM_PRIORITY, 1.0);
+	server->area_set_param(low_priority_area, PS3DE::AREA_PARAM_GRAVITY_OVERRIDE_MODE, PS3DE::AREA_SPACE_OVERRIDE_COMBINE);
+	server->area_set_param(low_priority_area, PS3DE::AREA_PARAM_GRAVITY_VECTOR, Vector3(0, 1, 0));
+	server->area_set_param(low_priority_area, PS3DE::AREA_PARAM_GRAVITY, 0.5);
+	server->area_set_param(low_priority_area, PS3DE::AREA_PARAM_LINEAR_DAMP_OVERRIDE_MODE, PS3DE::AREA_SPACE_OVERRIDE_COMBINE);
+	server->area_set_param(low_priority_area, PS3DE::AREA_PARAM_LINEAR_DAMP, 0.1);
+
+	RID body = server->body_create();
+	RID body_shape = server->sphere_shape_create();
+	server->body_set_mode(body, PS3DE::BODY_MODE_RIGID);
+	server->body_set_space(body, space);
+	server->body_add_shape(body, body_shape);
+	server->body_set_param(body, PS3DE::BODY_PARAM_LINEAR_DAMP_MODE, PS3DE::BODY_DAMP_MODE_COMBINE);
+	server->body_set_param(body, PS3DE::BODY_PARAM_LINEAR_DAMP, 0.25);
+
+	step_and_flush(server);
+	PhysicsDirectBodyState3D *state = server->body_get_direct_state(body);
+	REQUIRE(state != nullptr);
+	CHECK(Math::is_equal_approx(state->get_total_gravity().y, real_t(2.5)));
+	CHECK(Math::is_equal_approx(state->get_total_linear_damp(), real_t(0.6)));
+
+	server->free_rid(space);
+	server->free_rid(area_shape);
+	server->free_rid(body_shape);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Point gravity follows its transformed center and inverse-square falloff") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID area_shape = server->box_shape_create();
+	server->shape_set_data(area_shape, Vector3(5, 5, 5));
+
+	RID area = server->area_create();
+	server->area_set_space(area, space);
+	server->area_add_shape(area, area_shape);
+	server->area_set_transform(area, Transform3D(Basis(), Vector3(1, 0, 0)));
+	server->area_set_param(area, PS3DE::AREA_PARAM_GRAVITY_OVERRIDE_MODE, PS3DE::AREA_SPACE_OVERRIDE_REPLACE);
+	server->area_set_param(area, PS3DE::AREA_PARAM_GRAVITY_IS_POINT, true);
+	server->area_set_param(area, PS3DE::AREA_PARAM_GRAVITY_VECTOR, Vector3());
+	server->area_set_param(area, PS3DE::AREA_PARAM_GRAVITY, 4.0);
+	server->area_set_param(area, PS3DE::AREA_PARAM_GRAVITY_POINT_UNIT_DISTANCE, 1.0);
+
+	RID body = server->body_create();
+	RID body_shape = server->sphere_shape_create();
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(3, 0, 0)));
+	server->body_set_space(body, space);
+	server->body_add_shape(body, body_shape);
+
+	step_and_flush(server);
+	PhysicsDirectBodyState3D *state = server->body_get_direct_state(body);
+	REQUIRE(state != nullptr);
+	CHECK(Math::is_equal_approx(state->get_total_gravity().x, real_t(-1.0)));
+	CHECK(Math::is_equal_approx(state->get_total_gravity().y, real_t(0.0)));
+
+	// Doubling the unit distance quadruples the field strength at the same point.
+	server->area_set_param(area, PS3DE::AREA_PARAM_GRAVITY_POINT_UNIT_DISTANCE, 2.0);
+	step_and_flush(server);
+	CHECK(Math::is_equal_approx(state->get_total_gravity().x, real_t(-4.0)));
+
+	server->free_rid(space);
+	server->free_rid(area_shape);
+	server->free_rid(body_shape);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] CharacterBody-style motion tests stop at the first obstacle") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	RID wall = server->body_create();
+	server->body_set_state(wall, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(3, 0, 0)));
+	server->body_set_space(wall, space);
+	server->body_add_shape(wall, box_shape);
+
+	RID character = server->body_create();
+	server->body_set_mode(character, PS3DE::BODY_MODE_KINEMATIC);
+	server->body_set_space(character, space);
+	server->body_add_shape(character, box_shape);
+
+	PS3DT::MotionParameters parameters(Transform3D(), Vector3(5, 0, 0));
+	PS3DT::MotionResult result;
+	CHECK(server->body_test_motion(character, parameters, &result));
+	CHECK(result.collision_count > 0);
+	CHECK(result.collision_safe_fraction < 1.0);
+	CHECK(result.collisions[0].normal.x < -0.9);
+	CHECK(result.collisions[0].collider == wall);
+
+	server->free_rid(space);
+	server->free_rid(box_shape);
 }
 
 } // namespace TestPhysxPhysicsServer3D

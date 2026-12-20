@@ -4,6 +4,9 @@ Vector3 PhysXDirectBodyState3D::get_total_gravity() const {
 	if (body == nullptr || server == nullptr) {
 		return Vector3();
 	}
+	if (body->total_environment_valid) {
+		return body->total_gravity;
+	}
 	const Vector3 gravity = body->space != nullptr ? server->get_space_gravity(body->space) : Vector3(0, -9.81f, 0);
 	return gravity * body->gravity_scale;
 }
@@ -11,6 +14,9 @@ Vector3 PhysXDirectBodyState3D::get_total_gravity() const {
 real_t PhysXDirectBodyState3D::get_total_linear_damp() const {
 	if (body == nullptr) {
 		return 0.0;
+	}
+	if (body->total_environment_valid) {
+		return body->total_linear_damp;
 	}
 	real_t damp = body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->linear_damp : 0.0f;
 	if (body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE && body->space != nullptr && body->space->default_area != nullptr) {
@@ -24,6 +30,9 @@ real_t PhysXDirectBodyState3D::get_total_linear_damp() const {
 real_t PhysXDirectBodyState3D::get_total_angular_damp() const {
 	if (body == nullptr) {
 		return 0.0;
+	}
+	if (body->total_environment_valid) {
+		return body->total_angular_damp;
 	}
 	real_t damp = body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->angular_damp : 0.0f;
 	if (body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE && body->space != nullptr && body->space->default_area != nullptr) {

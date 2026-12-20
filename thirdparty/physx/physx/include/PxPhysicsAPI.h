@@ -186,8 +186,11 @@ Alternatively, one can instead directly #include a subset of the below files.
 #include "extensions/PxSerialization.h"
 #include "extensions/PxRepXSerializer.h"
 
-//Vehicle Simulation
+// Vehicle support is optional in this vendored subset; the Godot module does
+// not compile PhysX Vehicle sources or expose their API.
+#ifndef PX_PHYSICS_NO_VEHICLE_API
 #include "vehicle/PxVehicleAPI.h"
+#endif
 
 //Connecting the SDK to Visual Debugger
 #include "pvd/PxPvdSceneClient.h"

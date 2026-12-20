@@ -54,18 +54,41 @@ _FORCE_INLINE_ physx::PxRigidDynamicLockFlags to_px_lock_flags(uint32_t p_godot_
 	return flags;
 }
 
-_FORCE_INLINE_ real_t get_damp_with_override(real_t p_base, real_t p_area_damp, int p_override_mode) {
+template <typename T>
+_FORCE_INLINE_ void apply_area_override(T &r_value, const T &p_area_value, int p_override_mode, bool &r_finished) {
 	switch (p_override_mode) {
-		case PS3DE::AREA_SPACE_OVERRIDE_REPLACE:
-		case PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE:
-			return p_area_damp;
-		case PS3DE::AREA_SPACE_OVERRIDE_COMBINE:
-		case PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE:
-			return p_base + p_area_damp;
-		default:
-			return p_base;
+		case PS3DE::AREA_SPACE_OVERRIDE_COMBINE: {
+			r_value += p_area_value;
+		} break;
+		case PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE: {
+			r_value += p_area_value;
+			r_finished = true;
+		} break;
+		case PS3DE::AREA_SPACE_OVERRIDE_REPLACE: {
+			r_value = p_area_value;
+			r_finished = true;
+		} break;
+		case PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE: {
+			r_value = p_area_value;
+		} break;
+		default: {
+		} break;
 	}
 }
+
+struct PhysXAreaPrioritySort {
+	_FORCE_INLINE_ bool operator()(const PhysXArea3D *p_a, const PhysXArea3D *p_b) const {
+		if (p_a->priority == p_b->priority) {
+			return p_a->rid < p_b->rid;
+		}
+		return p_a->priority > p_b->priority;
+	}
+};
+
+struct PhysXAreaInfluence {
+	PhysXArea3D *area = nullptr;
+	HashSet<PhysXBody3D *> bodies;
+};
 
 void call_callback(const Callable &p_callback, const Variant *p_args, int p_argcount) {
 	Callable::CallError ce;
@@ -129,6 +152,44 @@ void PhysXPhysicsServer3D::finish() {
 	}
 	for (PhysXSpace3D *space : spaces) {
 		free_space(space);
+	}
+
+	// Also release RIDs that were created but never assigned to a space. This is
+	// important during shutdown and for tests that construct server objects directly.
+	LocalVector<RID> bodies = body_owner.get_owned_list();
+	for (const RID &rid : bodies) {
+		if (PhysXBody3D *body = body_owner.get_or_null(rid)) {
+			free_body(body);
+		}
+	}
+	LocalVector<RID> areas = area_owner.get_owned_list();
+	for (const RID &rid : areas) {
+		if (PhysXArea3D *area = area_owner.get_or_null(rid)) {
+			free_area(area);
+		}
+	}
+	LocalVector<RID> joints = joint_owner.get_owned_list();
+	for (const RID &rid : joints) {
+		if (PhysXJoint3D *joint = joint_owner.get_or_null(rid)) {
+			free_joint(joint);
+		}
+	}
+	LocalVector<RID> shapes = shape_owner.get_owned_list();
+	for (const RID &rid : shapes) {
+		if (PhysXShape3D *shape = shape_owner.get_or_null(rid)) {
+			free_shape(shape);
+		}
+	}
+	LocalVector<RID> soft_bodies = soft_body_owner.get_owned_list();
+	for (const RID &rid : soft_bodies) {
+		if (PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(rid)) {
+			free_soft_body(soft_body);
+		}
+	}
+	pending_area_events.clear();
+	{
+		MutexLock lock(contact_events_mutex);
+		contact_events.clear();
 	}
 
 	if (dispatcher != nullptr) {
@@ -308,6 +369,10 @@ static real_t geometry_volume(PhysXShape3D *p_shape) {
 }
 
 bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
+	// Bump the generation before cooking. Even failed cooks invalidate every PxShape
+	// made from the previous geometry and must detach those stale references.
+	p_shape->dirty = false;
+	p_shape->geometry_generation++;
 	release_shape_meshes(p_shape);
 	p_shape->heightfield_offset_y = 0.0;
 
@@ -463,10 +528,10 @@ bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 					heights[i] = (real_t)packed[i];
 				}
 			}
-			ERR_FAIL_COND_V_MSG(width < 2 || depth < 2 || heights.size() != width * depth, false, "PhysX heightmap shape dimensions do not match its height data.");
+			ERR_FAIL_COND_V_MSG(width < 2 || depth < 2 || heights.size() != (size_t)width * (size_t)depth, false, "PhysX heightmap shape dimensions do not match its height data.");
 			real_t min_height = data.get("min_height", heights[0]);
 			real_t max_height = data.get("max_height", heights[0]);
-			for (int i = 0; i < heights.size(); i++) {
+			for (size_t i = 0; i < heights.size(); i++) {
 				min_height = MIN(min_height, heights[i]);
 				max_height = MAX(max_height, heights[i]);
 			}
@@ -475,7 +540,7 @@ bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 			// PhysX rows run along X (Godot width) and columns along Z (Godot depth);
 			// sample(row, col) is stored at row * nbColumns + col.
 			LocalVector<physx::PxHeightFieldSample> samples;
-			samples.resize(width * depth);
+			samples.resize(heights.size());
 			for (int z = 0; z < depth; z++) {
 				for (int x = 0; x < width; x++) {
 					const real_t h = heights[z * width + x];
@@ -535,6 +600,7 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXBody3D *p_body, int p_inde
 		apply_body_material(p_body);
 	}
 	attachment.px_shape = create_px_shape(attachment.shape, p_body->material, false);
+	attachment.geometry_generation = attachment.shape->geometry_generation;
 	if (attachment.px_shape == nullptr) {
 		return;
 	}
@@ -558,6 +624,7 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXArea3D *p_area, int p_inde
 	physx::PxMaterial *material = physx_get_physics()->createMaterial(0.0f, 0.0f, 0.0f);
 	attachment.px_shape = create_px_shape(attachment.shape, material, true);
 	material->release();
+	attachment.geometry_generation = attachment.shape->geometry_generation;
 	if (attachment.px_shape == nullptr) {
 		return;
 	}
@@ -768,27 +835,85 @@ void PhysXPhysicsServer3D::remove_area_actor(PhysXArea3D *p_area) {
 }
 
 void PhysXPhysicsServer3D::refresh_dirty_shapes() {
-	for (PhysXSpace3D *space : all_spaces) {
-		Vector<PhysXBody3D *> bodies;
-		for (PhysXBody3D *body : space->bodies) {
-			bodies.push_back(body);
+	if (dirty_shapes.is_empty()) {
+		return;
+	}
+
+	// A RID may be attached to many PxActors. Cook geometry once, then rebind every
+	// stale attachment. Testing only `shape->dirty` inside the actor loop is not
+	// sufficient: the first attachment clears that flag and leaves later actors stale.
+	Vector<PhysXShape3D *> shapes;
+	for (PhysXShape3D *shape : dirty_shapes) {
+		shapes.push_back(shape);
+	}
+	dirty_shapes.clear();
+
+	for (PhysXShape3D *shape : shapes) {
+		if (shape == nullptr || shape_owner.get_or_null(shape->rid) != shape) {
+			continue;
 		}
-		for (PhysXBody3D *body : bodies) {
+
+		if (shape->dirty) {
+			bool has_enabled_actor_user = false;
+			for (PhysXBody3D *body : shape->users_bodies) {
+				if (body->actor == nullptr) {
+					continue;
+				}
+				for (const PhysXShapeAttachment &attachment : body->shapes) {
+					if (attachment.shape == shape && !attachment.disabled) {
+						has_enabled_actor_user = true;
+						break;
+					}
+				}
+				if (has_enabled_actor_user) {
+					break;
+				}
+			}
+			if (!has_enabled_actor_user) {
+				for (PhysXArea3D *area : shape->users_areas) {
+					if (area->actor == nullptr) {
+						continue;
+					}
+					for (const PhysXShapeAttachment &attachment : area->shapes) {
+						if (attachment.shape == shape && !attachment.disabled) {
+							has_enabled_actor_user = true;
+							break;
+						}
+					}
+					if (has_enabled_actor_user) {
+						break;
+					}
+				}
+			}
+			if (has_enabled_actor_user) {
+				build_shape_geometry(shape);
+			}
+		}
+
+		for (PhysXBody3D *body : shape->users_bodies) {
+			if (body->actor == nullptr) {
+				continue;
+			}
+			bool mass_properties_dirty = false;
 			for (int i = 0; i < body->shapes.size(); i++) {
 				PhysXShapeAttachment &attachment = body->shapes.write[i];
-				if (attachment.shape != nullptr && attachment.shape->dirty && body->actor != nullptr) {
+				if (attachment.shape == shape && attachment.geometry_generation != shape->geometry_generation) {
+					mass_properties_dirty |= !attachment.disabled && (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR);
 					attach_shape_to_actor(body, i);
 				}
 			}
+			if (mass_properties_dirty) {
+				reset_body_mass_properties(body);
+			}
 		}
-		Vector<PhysXArea3D *> areas;
-		for (PhysXArea3D *area : space->areas) {
-			areas.push_back(area);
-		}
-		for (PhysXArea3D *area : areas) {
+
+		for (PhysXArea3D *area : shape->users_areas) {
+			if (area->actor == nullptr) {
+				continue;
+			}
 			for (int i = 0; i < area->shapes.size(); i++) {
 				PhysXShapeAttachment &attachment = area->shapes.write[i];
-				if (attachment.shape != nullptr && attachment.shape->dirty && area->actor != nullptr) {
+				if (attachment.shape == shape && attachment.geometry_generation != shape->geometry_generation) {
 					attach_shape_to_actor(area, i);
 				}
 			}
@@ -923,6 +1048,13 @@ void PhysXPhysicsServer3D::shape_set_data(RID p_shape, const Variant &p_data) {
 	}
 	shape->data = p_data;
 	shape->dirty = true;
+	dirty_shapes.insert(shape);
+	for (PhysXBody3D *body : shape->users_bodies) {
+		body->total_environment_valid = false;
+	}
+	for (PhysXArea3D *area : shape->users_areas) {
+		invalidate_space_environment(area->space);
+	}
 }
 
 void PhysXPhysicsServer3D::shape_set_custom_solver_bias(RID p_shape, real_t p_bias) {
@@ -951,6 +1083,13 @@ void PhysXPhysicsServer3D::shape_set_margin(RID p_shape, real_t p_margin) {
 	}
 	shape->margin = p_margin;
 	shape->dirty = true;
+	dirty_shapes.insert(shape);
+	for (PhysXBody3D *body : shape->users_bodies) {
+		body->total_environment_valid = false;
+	}
+	for (PhysXArea3D *area : shape->users_areas) {
+		invalidate_space_environment(area->space);
+	}
 }
 
 real_t PhysXPhysicsServer3D::shape_get_margin(RID p_shape) const {
@@ -970,13 +1109,27 @@ Vector3 PhysXPhysicsServer3D::get_space_gravity(PhysXSpace3D *p_space) const {
 		return Vector3(0, -9.81f, 0);
 	}
 	const PhysXArea3D *area = p_space->default_area;
-	const Vector3 dir = area->gravity_vector.length() > CMP_EPSILON ? area->gravity_vector.normalized() : Vector3(0, -1, 0);
-	return dir * area->gravity;
+	Vector3 gravity_direction = area->transform.basis.orthonormalized().xform(area->gravity_vector);
+	if (gravity_direction.length() > CMP_EPSILON) {
+		gravity_direction.normalize();
+	} else {
+		gravity_direction = Vector3(0, -1, 0);
+	}
+	return gravity_direction * area->gravity;
 }
 
 void PhysXPhysicsServer3D::update_space_gravity(PhysXSpace3D *p_space) {
 	if (p_space != nullptr && p_space->scene != nullptr) {
 		p_space->scene->setGravity(to_px(get_space_gravity(p_space)));
+	}
+}
+
+void PhysXPhysicsServer3D::invalidate_space_environment(PhysXSpace3D *p_space) {
+	if (p_space == nullptr) {
+		return;
+	}
+	for (PhysXBody3D *body : p_space->bodies) {
+		body->total_environment_valid = false;
 	}
 }
 
@@ -1125,13 +1278,16 @@ void PhysXPhysicsServer3D::area_set_space(RID p_area, RID p_space) {
 	PhysXArea3D *area = area_owner.get_or_null(p_area);
 	ERR_FAIL_NULL(area);
 	if (area->space != nullptr) {
+		PhysXSpace3D *old_space = area->space;
 		remove_area_actor(area);
-		area->space->areas.erase(area);
+		old_space->areas.erase(area);
+		invalidate_space_environment(old_space);
 	}
 	area->space = space_owner.get_or_null(p_space);
 	if (area->space != nullptr) {
 		area->space->areas.insert(area);
 		ensure_area_actor(area);
+		invalidate_space_environment(area->space);
 	}
 }
 
@@ -1155,6 +1311,7 @@ void PhysXPhysicsServer3D::area_add_shape(RID p_area, RID p_shape, const Transfo
 	if (area->actor != nullptr) {
 		attach_shape_to_actor(area, area->shapes.size() - 1);
 	}
+	invalidate_space_environment(area->space);
 }
 
 void PhysXPhysicsServer3D::area_set_shape(RID p_area, int p_shape_idx, RID p_shape) {
@@ -1180,6 +1337,7 @@ void PhysXPhysicsServer3D::area_set_shape(RID p_area, int p_shape_idx, RID p_sha
 	if (area->actor != nullptr) {
 		attach_shape_to_actor(area, p_shape_idx);
 	}
+	invalidate_space_environment(area->space);
 }
 
 void PhysXPhysicsServer3D::area_set_shape_transform(RID p_area, int p_shape_idx, const Transform3D &p_transform) {
@@ -1190,6 +1348,7 @@ void PhysXPhysicsServer3D::area_set_shape_transform(RID p_area, int p_shape_idx,
 	if (area->actor != nullptr && area->shapes[p_shape_idx].shape != nullptr) {
 		attach_shape_to_actor(area, p_shape_idx);
 	}
+	invalidate_space_environment(area->space);
 }
 
 int PhysXPhysicsServer3D::area_get_shape_count(RID p_area) const {
@@ -1237,6 +1396,7 @@ void PhysXPhysicsServer3D::area_remove_shape(RID p_area, int p_shape_idx) {
 		}
 	}
 	area->shapes.remove_at(p_shape_idx);
+	invalidate_space_environment(area->space);
 }
 
 void PhysXPhysicsServer3D::area_clear_shapes(RID p_area) {
@@ -1255,6 +1415,7 @@ void PhysXPhysicsServer3D::area_set_shape_disabled(RID p_area, int p_shape_idx, 
 	if (area->actor != nullptr) {
 		attach_shape_to_actor(area, p_shape_idx);
 	}
+	invalidate_space_environment(area->space);
 }
 
 void PhysXPhysicsServer3D::area_attach_object_instance_id(RID p_area, ObjectID p_id) {
@@ -1310,6 +1471,7 @@ void PhysXPhysicsServer3D::area_set_param(RID p_area, PS3DE::AreaParameter p_par
 	if (area->space != nullptr && area->space->default_area == area) {
 		update_space_gravity(area->space);
 	}
+	invalidate_space_environment(area->space);
 }
 
 void PhysXPhysicsServer3D::area_set_transform(RID p_area, const Transform3D &p_transform) {
@@ -1319,6 +1481,10 @@ void PhysXPhysicsServer3D::area_set_transform(RID p_area, const Transform3D &p_t
 	if (area->actor != nullptr) {
 		area->actor->setGlobalPose(to_px(p_transform));
 	}
+	if (area->space != nullptr && area->space->default_area == area) {
+		update_space_gravity(area->space);
+	}
+	invalidate_space_environment(area->space);
 }
 
 Variant PhysXPhysicsServer3D::area_get_param(RID p_area, PS3DE::AreaParameter p_param) const {
@@ -1382,6 +1548,7 @@ void PhysXPhysicsServer3D::area_set_collision_layer(RID p_area, uint32_t p_layer
 	ERR_FAIL_NULL(area);
 	area->collision_layer = p_layer;
 	apply_area_filter_data(area);
+	invalidate_space_environment(area->space);
 }
 
 uint32_t PhysXPhysicsServer3D::area_get_collision_layer(RID p_area) const {
@@ -1395,6 +1562,7 @@ void PhysXPhysicsServer3D::area_set_collision_mask(RID p_area, uint32_t p_mask) 
 	ERR_FAIL_NULL(area);
 	area->collision_mask = p_mask;
 	apply_area_filter_data(area);
+	invalidate_space_environment(area->space);
 }
 
 uint32_t PhysXPhysicsServer3D::area_get_collision_mask(RID p_area) const {
@@ -1406,10 +1574,9 @@ uint32_t PhysXPhysicsServer3D::area_get_collision_mask(RID p_area) const {
 void PhysXPhysicsServer3D::area_set_monitorable(RID p_area, bool p_monitorable) {
 	PhysXArea3D *area = area_owner.get_or_null(p_area);
 	ERR_FAIL_NULL(area);
+	// Monitorable controls whether other areas can observe this area; it does not
+	// disable this area's own body/area monitoring or invalidate its overlap cache.
 	area->monitorable = p_monitorable;
-	if (!p_monitorable) {
-		area->overlapping.clear();
-	}
 }
 
 void PhysXPhysicsServer3D::area_set_monitor_callback(RID p_area, const Callable &p_callback) {
@@ -1449,6 +1616,7 @@ void PhysXPhysicsServer3D::body_set_space(RID p_body, RID p_space) {
 		body->space->bodies.insert(body);
 		ensure_body_actor(body);
 	}
+	body->total_environment_valid = false;
 }
 
 RID PhysXPhysicsServer3D::body_get_space(RID p_body) const {
@@ -1472,6 +1640,7 @@ void PhysXPhysicsServer3D::body_set_mode(RID p_body, PS3DE::BodyMode p_mode) {
 	if (had_actor) {
 		ensure_body_actor(body);
 	}
+	body->total_environment_valid = false;
 }
 
 PS3DE::BodyMode PhysXPhysicsServer3D::body_get_mode(RID p_body) const {
@@ -1497,6 +1666,7 @@ void PhysXPhysicsServer3D::body_add_shape(RID p_body, RID p_shape, const Transfo
 			reset_body_mass_properties(body);
 		}
 	}
+	body->total_environment_valid = false;
 }
 
 void PhysXPhysicsServer3D::body_set_shape(RID p_body, int p_shape_idx, RID p_shape) {
@@ -1521,7 +1691,11 @@ void PhysXPhysicsServer3D::body_set_shape(RID p_body, int p_shape_idx, RID p_sha
 	shape->users_bodies.insert(body);
 	if (body->actor != nullptr) {
 		attach_shape_to_actor(body, p_shape_idx);
+		if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
+			reset_body_mass_properties(body);
+		}
 	}
+	body->total_environment_valid = false;
 }
 
 void PhysXPhysicsServer3D::body_set_shape_transform(RID p_body, int p_shape_idx, const Transform3D &p_transform) {
@@ -1531,7 +1705,11 @@ void PhysXPhysicsServer3D::body_set_shape_transform(RID p_body, int p_shape_idx,
 	body->shapes.write[p_shape_idx].transform = p_transform;
 	if (body->actor != nullptr && body->shapes[p_shape_idx].shape != nullptr) {
 		attach_shape_to_actor(body, p_shape_idx);
+		if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
+			reset_body_mass_properties(body);
+		}
 	}
+	body->total_environment_valid = false;
 }
 
 int PhysXPhysicsServer3D::body_get_shape_count(RID p_body) const {
@@ -1582,6 +1760,7 @@ void PhysXPhysicsServer3D::body_remove_shape(RID p_body, int p_shape_idx) {
 	if (body->actor != nullptr && (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR)) {
 		reset_body_mass_properties(body);
 	}
+	body->total_environment_valid = false;
 }
 
 void PhysXPhysicsServer3D::body_clear_shapes(RID p_body) {
@@ -1599,7 +1778,11 @@ void PhysXPhysicsServer3D::body_set_shape_disabled(RID p_body, int p_shape_idx, 
 	body->shapes.write[p_shape_idx].disabled = p_disabled;
 	if (body->actor != nullptr) {
 		attach_shape_to_actor(body, p_shape_idx);
+		if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
+			reset_body_mass_properties(body);
+		}
 	}
+	body->total_environment_valid = false;
 }
 
 void PhysXPhysicsServer3D::body_attach_object_instance_id(RID p_body, ObjectID p_id) {
@@ -1741,6 +1924,7 @@ void PhysXPhysicsServer3D::body_set_param(RID p_body, PS3DE::BodyParameter p_par
 		default: {
 		} break;
 	}
+	body->total_environment_valid = false;
 }
 
 Variant PhysXPhysicsServer3D::body_get_param(RID p_body, PS3DE::BodyParameter p_param) const {
@@ -1777,8 +1961,10 @@ Variant PhysXPhysicsServer3D::body_get_param(RID p_body, PS3DE::BodyParameter p_
 		case PS3DE::BODY_PARAM_ANGULAR_DAMP: {
 			return body->angular_damp;
 		}
+		default: {
+			return Variant();
+		}
 	}
-	return Variant();
 }
 
 void PhysXPhysicsServer3D::body_reset_mass_properties(RID p_body) {
@@ -1803,6 +1989,7 @@ void PhysXPhysicsServer3D::body_set_state(RID p_body, PS3DE::BodyState p_state, 
 					body->prev_transform = new_transform;
 				}
 			}
+			body->total_environment_valid = false;
 		} break;
 		case PS3DE::BODY_STATE_LINEAR_VELOCITY: {
 			body->linear_velocity = p_variant;
@@ -2519,7 +2706,6 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 			if (joint != nullptr) {
 				joint->setConstraintFlag(physx::PxConstraintFlag::eDRIVE_LIMITS_ARE_FORCES, true);
 				const physx::PxD6Axis::Enum linear_axes[3] = { physx::PxD6Axis::eX, physx::PxD6Axis::eY, physx::PxD6Axis::eZ };
-				const physx::PxD6Axis::Enum angular_axes[3] = { physx::PxD6Axis::eTWIST, physx::PxD6Axis::eSWING1, physx::PxD6Axis::eSWING2 };
 				const physx::PxD6Drive::Enum linear_drives[3] = { physx::PxD6Drive::eX, physx::PxD6Drive::eY, physx::PxD6Drive::eZ };
 				const physx::PxD6Drive::Enum angular_drives[3] = { physx::PxD6Drive::eTWIST, physx::PxD6Drive::eSWING1, physx::PxD6Drive::eSWING2 };
 
@@ -2991,6 +3177,7 @@ void PhysXPhysicsServer3D::free_shape(PhysXShape3D *p_shape) {
 			}
 		}
 	}
+	dirty_shapes.erase(p_shape);
 	const RID rid = p_shape->rid;
 	shape_owner.free(rid);
 	memdelete(p_shape);
@@ -2998,9 +3185,11 @@ void PhysXPhysicsServer3D::free_shape(PhysXShape3D *p_shape) {
 
 void PhysXPhysicsServer3D::free_body(PhysXBody3D *p_body) {
 	ERR_FAIL_NULL(p_body);
-	if (p_body->space != nullptr) {
-		// Drop dangling overlap references held by areas in this space.
-		for (PhysXArea3D *area : p_body->space->areas) {
+	// Bodies can be moved between spaces while areas still hold last-step overlap
+	// snapshots. Remove references globally so freeing the body cannot leave a stale
+	// pointer for the next monitoring flush in its former space.
+	for (PhysXSpace3D *space : all_spaces) {
+		for (PhysXArea3D *area : space->areas) {
 			Vector<PhysXAreaOverlap> removals;
 			for (const PhysXAreaOverlap &overlap : area->overlapping) {
 				if (!overlap.is_area && overlap.other == p_body) {
@@ -3036,8 +3225,10 @@ void PhysXPhysicsServer3D::free_body(PhysXBody3D *p_body) {
 
 void PhysXPhysicsServer3D::free_area(PhysXArea3D *p_area) {
 	ERR_FAIL_NULL(p_area);
-	if (p_area->space != nullptr) {
-		for (PhysXArea3D *area : p_area->space->areas) {
+	// As with bodies, another area may have moved to a different space since its
+	// last overlap snapshot. Prune all snapshots before releasing this pointer.
+	for (PhysXSpace3D *space : all_spaces) {
+		for (PhysXArea3D *area : space->areas) {
 			Vector<PhysXAreaOverlap> removals;
 			for (const PhysXAreaOverlap &overlap : area->overlapping) {
 				if (overlap.is_area && overlap.other == p_area) {
@@ -3204,10 +3395,33 @@ void PhysXPhysicsServer3D::call_body_queries(PhysXBody3D *p_body) {
 }
 
 void PhysXPhysicsServer3D::flush_queries() {
-	if (!active) {
+	if (!active && pending_area_events.is_empty()) {
 		return;
 	}
 	flushing_queries = true;
+
+	// Simulation runs on the PhysicsServer3D worker when run_on_separate_thread is
+	// enabled. Defer Area3D callbacks until this main-thread flush, and resolve each
+	// RID again because other queued operations may have destroyed an object meanwhile.
+	Vector<PhysXAreaEvent> area_events = pending_area_events;
+	pending_area_events.clear();
+	for (const PhysXAreaEvent &event : area_events) {
+		PhysXArea3D *area = area_owner.get_or_null(event.area_rid);
+		if (area == nullptr) {
+			continue;
+		}
+		const Callable &callback = event.is_area ? area->area_monitor_callback : area->monitor_callback;
+		if (!callback.is_valid()) {
+			continue;
+		}
+		const Variant args[5] = { event.status, event.other_rid, Variant(event.other_instance_id), event.other_shape, event.self_shape };
+		call_callback(callback, args, 5);
+	}
+
+	if (!active) {
+		flushing_queries = false;
+		return;
+	}
 	refresh_dirty_shapes();
 	Vector<PhysXSpace3D *> spaces;
 	for (PhysXSpace3D *space : active_spaces) {
@@ -3275,7 +3489,7 @@ HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> PhysXPhysicsServer3D::compute_
 			const bool is_trigger_shape = (hit.shape->getFlags() & physx::PxShapeFlag::eTRIGGER_SHAPE) != physx::PxShapeFlags(0);
 			if (is_trigger_shape) {
 				PhysXArea3D **other_area = actor_to_area.getptr(hit.actor);
-				if (other_area == nullptr || *other_area == p_area || *other_area == p_area->space->default_area) {
+				if (other_area == nullptr || *other_area == p_area || *other_area == p_area->space->default_area || !(*other_area)->monitorable) {
 					continue;
 				}
 				PhysXAreaOverlap overlap;
@@ -3302,32 +3516,39 @@ HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> PhysXPhysicsServer3D::compute_
 }
 
 void PhysXPhysicsServer3D::fire_area_monitoring(PhysXArea3D *p_area, const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> &p_current) {
-	auto fire = [this, p_area](int p_status, const PhysXAreaOverlap &p_overlap) {
+	auto enqueue = [this, p_area](int p_status, const PhysXAreaOverlap &p_overlap) {
+		PhysXAreaEvent event;
+		event.area_rid = p_area->rid;
+		event.status = p_status;
+		event.other_shape = p_overlap.other_shape;
+		event.self_shape = p_overlap.self_shape;
+		event.is_area = p_overlap.is_area;
 		if (!p_overlap.is_area) {
 			PhysXBody3D *other_body = static_cast<PhysXBody3D *>(p_overlap.other);
-			if (other_body == nullptr || !p_area->monitor_callback.is_valid()) {
+			if (other_body == nullptr) {
 				return;
 			}
-			const Variant args[5] = { p_status, other_body->rid, Variant(other_body->instance_id), p_overlap.other_shape, p_overlap.self_shape };
-			call_callback(p_area->monitor_callback, args, 5);
+			event.other_rid = other_body->rid;
+			event.other_instance_id = other_body->instance_id;
 		} else {
 			PhysXArea3D *other_area = static_cast<PhysXArea3D *>(p_overlap.other);
-			if (other_area == nullptr || !p_area->area_monitor_callback.is_valid()) {
+			if (other_area == nullptr) {
 				return;
 			}
-			const Variant args[5] = { p_status, other_area->rid, Variant(other_area->instance_id), p_overlap.other_shape, p_overlap.self_shape };
-			call_callback(p_area->area_monitor_callback, args, 5);
+			event.other_rid = other_area->rid;
+			event.other_instance_id = other_area->instance_id;
 		}
+		pending_area_events.push_back(event);
 	};
 
 	for (const PhysXAreaOverlap &overlap : p_current) {
 		if (!p_area->overlapping.has(overlap)) {
-			fire(PS3DE::AREA_BODY_ADDED, overlap);
+			enqueue(PS3DE::AREA_BODY_ADDED, overlap);
 		}
 	}
 	for (const PhysXAreaOverlap &overlap : p_area->overlapping) {
 		if (!p_current.has(overlap)) {
-			fire(PS3DE::AREA_BODY_REMOVED, overlap);
+			enqueue(PS3DE::AREA_BODY_REMOVED, overlap);
 		}
 	}
 	p_area->overlapping = p_current;
@@ -3350,34 +3571,31 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 	const real_t default_linear_damp = default_area != nullptr ? default_area->linear_damp : 0.0;
 	const real_t default_angular_damp = default_area != nullptr ? default_area->angular_damp : 0.0;
 
-	// Pick, per body, the highest-priority gravity/damp area it overlaps (pre-step positions).
-	HashMap<PhysXBody3D *, PhysXArea3D *> chosen_areas;
-	{
-		Vector<PhysXArea3D *> areas;
-		for (PhysXArea3D *area : p_space->areas) {
-			areas.push_back(area);
+	// Cache the bodies overlapped by each affecting area, ordered from highest to
+	// lowest priority. The four override modes have distinct combine/stop semantics,
+	// so selecting only the highest-priority area is not sufficient.
+	Vector<PhysXArea3D *> affecting_areas;
+	for (PhysXArea3D *area : p_space->areas) {
+		if (area != default_area &&
+				(area->gravity_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED ||
+						area->linear_damp_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED ||
+						area->angular_damp_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED)) {
+			affecting_areas.push_back(area);
 		}
-		for (PhysXArea3D *area : areas) {
-			if (area == default_area) {
-				continue;
-			}
-			const bool gravity_active = area->gravity_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED;
-			const bool damp_active = area->linear_damp_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED || area->angular_damp_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED;
-			if (!gravity_active && !damp_active) {
-				continue;
-			}
-			const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> overlaps = compute_area_overlaps(area, false);
-			for (const PhysXAreaOverlap &overlap : overlaps) {
-				if (overlap.is_area) {
-					continue;
-				}
-				PhysXBody3D *body = static_cast<PhysXBody3D *>(overlap.other);
-				PhysXArea3D **existing = chosen_areas.getptr(body);
-				if (existing == nullptr || area->priority > (*existing)->priority) {
-					chosen_areas[body] = area;
-				}
+	}
+	affecting_areas.sort_custom<PhysXAreaPrioritySort>();
+
+	Vector<PhysXAreaInfluence> area_influences;
+	for (PhysXArea3D *area : affecting_areas) {
+		PhysXAreaInfluence influence;
+		influence.area = area;
+		const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> overlaps = compute_area_overlaps(area, false);
+		for (const PhysXAreaOverlap &overlap : overlaps) {
+			if (!overlap.is_area) {
+				influence.bodies.insert(static_cast<PhysXBody3D *>(overlap.other));
 			}
 		}
+		area_influences.push_back(influence);
 	}
 
 	Vector<PhysXBody3D *> bodies;
@@ -3388,10 +3606,68 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 		if (body->actor == nullptr) {
 			continue;
 		}
+
+		Vector3 effective_gravity = scene_gravity;
+		real_t linear_damp = body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->linear_damp + default_linear_damp : body->linear_damp;
+		real_t angular_damp = body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->angular_damp + default_angular_damp : body->angular_damp;
+		bool gravity_finished = false;
+		bool linear_damp_finished = false;
+		bool angular_damp_finished = false;
+
+		Vector3 body_position = get_body_transform(body).origin;
+		if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
+			physx::PxRigidDynamic *dynamic = static_cast<physx::PxRigidDynamic *>(body->actor);
+			body_position = to_godot(dynamic->getGlobalPose().transform(dynamic->getCMassLocalPose().p));
+		}
+
+		for (const PhysXAreaInfluence &influence : area_influences) {
+			if (!influence.bodies.has(body)) {
+				continue;
+			}
+			PhysXArea3D *area = influence.area;
+			if (!gravity_finished && area->gravity_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED) {
+				Vector3 area_gravity;
+				if (area->gravity_is_point) {
+					const Vector3 point = area->transform.xform(area->gravity_vector);
+					const Vector3 to_point = point - body_position;
+					const real_t distance_squared = to_point.length_squared();
+					if (distance_squared > CMP_EPSILON * CMP_EPSILON) {
+						real_t strength = area->gravity;
+						if (area->gravity_point_unit_distance > 0.0f) {
+							strength *= area->gravity_point_unit_distance * area->gravity_point_unit_distance / distance_squared;
+						}
+						area_gravity = to_point / Math::sqrt(distance_squared) * strength;
+					}
+				} else {
+					Vector3 gravity_direction = area->transform.basis.orthonormalized().xform(area->gravity_vector);
+					if (gravity_direction.length() > CMP_EPSILON) {
+						gravity_direction.normalize();
+					} else {
+						gravity_direction = Vector3(0, -1, 0);
+					}
+					area_gravity = gravity_direction * area->gravity;
+				}
+				apply_area_override(effective_gravity, area_gravity, area->gravity_override_mode, gravity_finished);
+			}
+			if (!linear_damp_finished && area->linear_damp_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED) {
+				apply_area_override(linear_damp, area->linear_damp, area->linear_damp_override_mode, linear_damp_finished);
+			}
+			if (!angular_damp_finished && area->angular_damp_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED) {
+				apply_area_override(angular_damp, area->angular_damp, area->angular_damp_override_mode, angular_damp_finished);
+			}
+		}
+
+		body->total_gravity = effective_gravity * body->gravity_scale;
+		body->total_linear_damp = linear_damp;
+		body->total_angular_damp = angular_damp;
+		body->total_environment_valid = true;
+
 		if (body->mode == PS3DE::BODY_MODE_KINEMATIC) {
 			physx::PxRigidDynamic *kinematic = static_cast<physx::PxRigidDynamic *>(body->actor);
 			const Transform3D target = body->transform;
-			const Transform3D current = to_godot(kinematic->getGlobalPose());
+			// Queries may commit a pending transform to the actor before simulation. Use
+			// the last completed pose instead of that committed pose to preserve velocity.
+			const Transform3D current = body->prev_transform;
 			if (p_step > CMP_EPSILON) {
 				body->kinematic_velocity = (target.origin - current.origin) / p_step;
 				Quaternion dq = target.basis.get_rotation_quaternion() * Quaternion(current.basis.get_rotation_quaternion().inverse());
@@ -3409,39 +3685,15 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 			}
 			kinematic->setKinematicTarget(to_px(target));
 			body->transform_dirty = false;
+			body->prev_transform = target;
 		} else if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
 			// Contacts from the previous step were consumed by flush_queries() before this step.
 			body->contacts.clear();
 			physx::PxRigidDynamic *dynamic = static_cast<physx::PxRigidDynamic *>(body->actor);
-
-			real_t linear_damp = body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->linear_damp + default_linear_damp : body->linear_damp;
-			real_t angular_damp = body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->angular_damp + default_angular_damp : body->angular_damp;
-
-			Vector3 effective_gravity = scene_gravity;
-			PhysXArea3D **chosen = chosen_areas.getptr(body);
-			if (chosen != nullptr) {
-				PhysXArea3D *area = *chosen;
-				const Vector3 area_gravity = (area->gravity_vector.length() > CMP_EPSILON ? area->gravity_vector.normalized() : Vector3(0, -1, 0)) * area->gravity;
-				// Point-gravity falloff is a loose end (uniform area gravity is applied).
-				switch (area->gravity_override_mode) {
-					case PS3DE::AREA_SPACE_OVERRIDE_REPLACE:
-					case PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE: {
-						effective_gravity = area_gravity;
-					} break;
-					case PS3DE::AREA_SPACE_OVERRIDE_COMBINE:
-					case PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE: {
-						effective_gravity = scene_gravity + area_gravity;
-					} break;
-					default: {
-					} break;
-				}
-				linear_damp = get_damp_with_override(linear_damp, area->linear_damp, area->linear_damp_override_mode);
-				angular_damp = get_damp_with_override(angular_damp, area->angular_damp, area->angular_damp_override_mode);
-			}
 			dynamic->setLinearDamping((physx::PxReal)linear_damp);
 			dynamic->setAngularDamping((physx::PxReal)angular_damp);
 
-			const Vector3 extra_acceleration = effective_gravity * body->gravity_scale - scene_gravity;
+			const Vector3 extra_acceleration = body->total_gravity - scene_gravity;
 			if (extra_acceleration != Vector3()) {
 				dynamic->addForce(to_px(extra_acceleration), physx::PxForceMode::eACCELERATION);
 			}
@@ -3469,7 +3721,9 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 		if (event_body == nullptr || event_body->space != p_space) {
 			continue;
 		}
-		p_space->contact_pairs_last_step++;
+		if (event.first_contact_in_pair) {
+			p_space->contact_pairs_last_step++;
+		}
 		if (event_body->max_contacts_reported > 0 && (int)event_body->contacts.size() < event_body->max_contacts_reported) {
 			event_body->contacts.push_back(event.contact);
 		}
@@ -3488,7 +3742,7 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 			if (area == default_area || area->space != p_space) {
 				continue;
 			}
-			if (!area->monitorable || (!area->monitor_callback.is_valid() && !area->area_monitor_callback.is_valid())) {
+			if (!area->monitor_callback.is_valid() && !area->area_monitor_callback.is_valid()) {
 				continue;
 			}
 			const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> current = compute_area_overlaps(area, area->area_monitor_callback.is_valid());
@@ -3539,6 +3793,7 @@ void PhysXSimulationEventCallback::onContact(const physx::PxContactPairHeader &p
 		pair.extractContacts(points.ptr(), pair.contactCount);
 
 		Vector<PhysXContactEvent> events;
+		bool contact_pair_counted = false;
 		for (physx::PxU32 c = 0; c < pair.contactCount; c++) {
 			const physx::PxContactPairPoint &point = points[c];
 			PhysXBody3D *bodies[2] = { body0, body1 };
@@ -3562,6 +3817,8 @@ void PhysXSimulationEventCallback::onContact(const physx::PxContactPairHeader &p
 				}
 				PhysXContactEvent event;
 				event.body = body;
+				event.first_contact_in_pair = !contact_pair_counted;
+				contact_pair_counted = true;
 				PhysXContact3D &contact = event.contact;
 				contact.collider_rid = other->rid;
 				contact.collider_id = other->instance_id;
