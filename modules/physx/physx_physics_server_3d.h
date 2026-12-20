@@ -39,15 +39,15 @@
 #include "core/templates/rid_owner.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
-class PhysXArea3D;
-class PhysXBody3D;
+struct PhysXArea3D;
+struct PhysXBody3D;
 class PhysXDirectBodyState3D;
 class PhysXDirectSpaceState3D;
-class PhysXJoint3D;
+struct PhysXJoint3D;
 class PhysXPhysicsServer3D;
-class PhysXShape3D;
-class PhysXSoftBody3D;
-class PhysXSpace3D;
+struct PhysXShape3D;
+struct PhysXSoftBody3D;
+struct PhysXSpace3D;
 
 struct PhysXShape3D {
 	RID rid;

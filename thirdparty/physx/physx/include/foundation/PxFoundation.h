@@ -129,18 +129,14 @@ PX_C_EXPORT PX_FOUNDATION_API void PX_CALL_CONV PxSetFoundationInstance(physx::P
 
 \see PxCreateFoundation(), PxIsFoundationValid()
 */
-#if PX_CLANG
-#if PX_LINUX
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreturn-type-c-linkage"
-#endif // PX_LINUX
-#endif // PX_CLANG
+#endif // defined(__clang__)
 PX_C_EXPORT PX_FOUNDATION_API physx::PxFoundation& PX_CALL_CONV PxGetFoundation();
-#if PX_CLANG
-#if PX_LINUX
+#if defined(__clang__)
 #pragma clang diagnostic pop
-#endif // PX_LINUX
-#endif // PX_CLANG
+#endif // defined(__clang__)
 
 /**
 \brief Similar to PxGetFoundation() except it handles the case if the foundation was not created already.
