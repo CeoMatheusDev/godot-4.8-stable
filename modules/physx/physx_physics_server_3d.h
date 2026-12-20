@@ -1,14 +1,43 @@
+/**************************************************************************/
+/*  physx_physics_server_3d.h                                             */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
 #pragma once
-
-#include "physx_globals.h"
-
-#include "core/templates/rid_owner.h"
-#include "servers/physics_3d/physics_server_3d.h"
 
 #include "extensions/PxDefaultCpuDispatcher.h"
 #include "geometry/PxConvexMeshGeometry.h"
 #include "geometry/PxHeightFieldGeometry.h"
 #include "geometry/PxTriangleMeshGeometry.h"
+#include "physx_globals.h"
+
+#include "core/templates/rid_owner.h"
+#include "servers/physics_3d/physics_server_3d.h"
 
 class PhysXArea3D;
 class PhysXBody3D;
@@ -27,6 +56,7 @@ struct PhysXShape3D {
 	real_t margin = 0.0;
 	real_t custom_solver_bias = 0.0;
 	bool dirty = true;
+	uint64_t geometry_generation = 0;
 
 	// One of these is valid depending on `type` (all kept as values so there is no
 	// polymorphic deletion involved); `geometry` points at the valid one.
@@ -65,6 +95,7 @@ struct PhysXShapeAttachment {
 	Transform3D transform;
 	bool disabled = false;
 	physx::PxShape *px_shape = nullptr;
+	uint64_t geometry_generation = 0;
 };
 
 struct PhysXContact3D {
@@ -112,6 +143,10 @@ struct PhysXBody3D {
 	int angular_damp_mode = 0;
 	real_t linear_damp = 0.0;
 	real_t angular_damp = 0.0;
+	Vector3 total_gravity;
+	real_t total_linear_damp = 0.0;
+	real_t total_angular_damp = 0.0;
+	bool total_environment_valid = false;
 
 	bool continuous_cd = false;
 	uint32_t axis_locks = 0;
@@ -130,6 +165,16 @@ struct PhysXBody3D {
 	HashSet<RID> collision_exceptions;
 	Vector<PhysXContact3D> contacts;
 	PhysXDirectBodyState3D *direct_state = nullptr;
+};
+
+struct PhysXAreaEvent {
+	RID area_rid;
+	RID other_rid;
+	ObjectID other_instance_id;
+	int status = PS3DE::AREA_BODY_ADDED;
+	int other_shape = 0;
+	int self_shape = 0;
+	bool is_area = false;
 };
 
 struct PhysXAreaOverlap {
@@ -239,6 +284,7 @@ struct PhysXSoftBody3D {
 struct PhysXContactEvent {
 	PhysXBody3D *body = nullptr;
 	PhysXContact3D contact;
+	bool first_contact_in_pair = false;
 };
 
 class PhysXSimulationEventCallback final : public physx::PxSimulationEventCallback {
@@ -290,6 +336,8 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	HashSet<PhysXSpace3D *> active_spaces;
 	HashSet<PhysXSpace3D *> all_spaces;
 	HashSet<PhysXJoint3D *> all_joints;
+	HashSet<PhysXShape3D *> dirty_shapes;
+	Vector<PhysXAreaEvent> pending_area_events;
 	HashMap<physx::PxActor *, PhysXBody3D *> actor_to_body;
 	HashMap<physx::PxActor *, PhysXArea3D *> actor_to_area;
 	HashMap<physx::PxScene *, PhysXSpace3D *> scene_to_space;
@@ -306,7 +354,7 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	Mutex contact_events_mutex;
 	Vector<PhysXContactEvent> contact_events;
 
-	public:
+public:
 	// Helpers shared with the direct-state implementations.
 	PhysXBody3D *get_body(RID p_rid) const { return body_owner.get_or_null(p_rid); }
 	PhysXArea3D *get_area(RID p_rid) const { return area_owner.get_or_null(p_rid); }
@@ -340,6 +388,7 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	void ensure_space_scene(PhysXSpace3D *p_space);
 	void update_space_gravity(PhysXSpace3D *p_space);
 	Vector3 get_space_gravity(PhysXSpace3D *p_space) const;
+	void invalidate_space_environment(PhysXSpace3D *p_space);
 	void commit_pending_transforms(PhysXSpace3D *p_space);
 	void call_body_queries(PhysXBody3D *p_body);
 	void step_space(PhysXSpace3D *p_space, real_t p_step);

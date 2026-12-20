@@ -24,9 +24,11 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
   callbacks.
 
 ### Areas (PhysicsArea3D, triggers)
-- Static actors with trigger shapes; per-area gravity (global/override), area
-  gravity vectors, damping overrides, priority, monitorable and monitor
-  callbacks (area/body overlap monitoring is computed each step).
+- Static actors with trigger shapes; gravity and damping overrides are applied
+  in descending priority order with Godot's combine/replace stop semantics.
+- Directional and point gravity (including inverse-square point falloff),
+  per-area transforms, monitorability, and body/area overlap callbacks. Callback
+  delivery is deferred to `flush_queries()` so it runs on the main thread.
 
 ### Queries (PhysicsDirectSpaceState3D)
 - Ray, point, shape overlap queries and `cast_motion` (used by
@@ -35,8 +37,10 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
 - Collision exception support.
 
 ### Contacts and events
-- Contact events (with contact data: position, normal, impulse, velocities),
-  trigger pairs, wake/sleep notifications.
+- Contact data for reported rigid-body contacts (position, normal, impulse,
+  velocities) and per-step contact-pair counting.
+- Area overlap callbacks for bodies and monitorable areas; PhysX trigger and
+  wake/sleep callback hooks are not exposed separately.
 
 ### Joints
 Real PhysX constraints are created and simulated:
@@ -51,8 +55,9 @@ Real PhysX constraints are created and simulated:
 
 ### Tests
 - `tests/scene/test_physx_physics_server_3d.cpp` covers joint parameter
-  storage for pin/hinge/slider/cone-twist/6DOF and gravity-driven body
-  motion.
+  storage for pin/hinge/slider/cone-twist/6DOF, gravity-driven motion, shared
+  shape rebinding, main-thread area callbacks, area override priority/totals,
+  point-gravity falloff, and character-style motion against an obstacle.
 
 ## Known limitations (loose ends)
 
@@ -66,9 +71,9 @@ Godot-side state where the corresponding Godot API exists:
 - **Vehicles** and **articulations** of the PhysX SDK: no integration.
 - **Character controllers** (`PxController`): not used; CharacterBody3D
   uses `test_motion` instead.
-- **Point gravity** in areas (`gravity_is_point`) and **wind** are ignored.
-- **Collision priority** and **solver iteration counts** are stored on the
-  Godot side only (PhysX 5.13 has no per-constraint solver iteration API).
+- **Wind**, **collision priority**, and **solver iteration counts** are stored
+  but not simulated (PhysX 5.13 has no direct equivalents for all of these
+  Godot settings).
 - Joint limit softness/bias/damping and PinJoint bias/damping/impulse clamp
   are stored but not forwarded to PhysX limit springs.
 - Sweep tests for triangle mesh / heightfield shapes are approximate
@@ -82,8 +87,9 @@ Godot-side state where the corresponding Godot API exists:
 
 - The PhysX sources are compiled through SCons (`modules/physx/SCsub`).
 - GPU/CUDA, PVD and OmniPVD sources are not built; this is a CPU-only
-  backend. The corresponding PhysX sources remain in
-  `thirdparty/physx` for future opt-in.
+  backend and runs without an NVIDIA GPU or CUDA runtime. GPU Dynamics is not
+  wired up as an optional accelerator yet; the corresponding PhysX sources
+  remain in `thirdparty/physx` for future opt-in.
 - Windows: the SCsub selects the Windows foundation sources
   (`source/foundation/windows/*`), so the module can target Windows when
   building with MSVC/MinGW. This was not verified on this machine.

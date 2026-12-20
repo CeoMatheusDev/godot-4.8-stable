@@ -1,8 +1,41 @@
+/**************************************************************************/
+/*  physx_direct_body_state_3d.cpp                                        */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
 #include "physx_physics_server_3d.h"
 
 Vector3 PhysXDirectBodyState3D::get_total_gravity() const {
 	if (body == nullptr || server == nullptr) {
 		return Vector3();
+	}
+	if (body->total_environment_valid) {
+		return body->total_gravity;
 	}
 	const Vector3 gravity = body->space != nullptr ? server->get_space_gravity(body->space) : Vector3(0, -9.81f, 0);
 	return gravity * body->gravity_scale;
@@ -11,6 +44,9 @@ Vector3 PhysXDirectBodyState3D::get_total_gravity() const {
 real_t PhysXDirectBodyState3D::get_total_linear_damp() const {
 	if (body == nullptr) {
 		return 0.0;
+	}
+	if (body->total_environment_valid) {
+		return body->total_linear_damp;
 	}
 	real_t damp = body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->linear_damp : 0.0f;
 	if (body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE && body->space != nullptr && body->space->default_area != nullptr) {
@@ -24,6 +60,9 @@ real_t PhysXDirectBodyState3D::get_total_linear_damp() const {
 real_t PhysXDirectBodyState3D::get_total_angular_damp() const {
 	if (body == nullptr) {
 		return 0.0;
+	}
+	if (body->total_environment_valid) {
+		return body->total_angular_damp;
 	}
 	real_t damp = body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->angular_damp : 0.0f;
 	if (body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE && body->space != nullptr && body->space->default_area != nullptr) {
