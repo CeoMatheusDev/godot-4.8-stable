@@ -260,6 +260,9 @@
 /modules/jolt_physics/                        @godotengine/physics @godotengine/jolt-physics
 /modules/jolt_physics/**/*.py                 @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem
 /modules/jolt_physics/**/SCsub                @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem
+/modules/physx/                                @godotengine/physics
+/modules/physx/**/*.py                         @godotengine/physics @godotengine/buildsystem
+/modules/physx/**/SCsub                        @godotengine/physics @godotengine/buildsystem
 
 ## Rendering
 /modules/glslang/                             @godotengine/rendering
