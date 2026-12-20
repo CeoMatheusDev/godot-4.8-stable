@@ -1,0 +1,89 @@
+# PhysX physics backend (Godot 4.8 module)
+
+This module implements the Godot 3D physics server interface
+(`PhysicsServer3D`) on top of the NVIDIA PhysX SDK 5.13 (vendored in
+`thirdparty/physx`). It is the only 3D physics engine in this build and is
+the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
+
+## What is implemented
+
+### Shapes (PhysicsShape3D / direct space state queries)
+- Box, sphere, capsule (axis aligned with Godot's Y), cylinder, convex mesh
+  (cooked via PhysX convex cooking), triangle mesh, heightfield, plane.
+- Margins, custom solver bias (stored; PhysX has no direct equivalent),
+  shapes attached to bodies and areas with transforms/disabled flags.
+
+### Bodies (PhysicsBody3D)
+- Static, kinematic (driven via `setKinematicTarget`) and rigid bodies.
+- Mass/inertia (from shape volume or explicit values), center of mass,
+  friction/restitution, collision layer/mask, collision priority (stored),
+  user flags, CCD, sleep flags, axis locks, linear/angular velocity, gravity
+  scale, damping, constant forces/torques, impulse/force application,
+  max contacts reported and contacts depth threshold, collision exceptions.
+- Body states (transform, velocities, sleeping) and force/state integration
+  callbacks.
+
+### Areas (PhysicsArea3D, triggers)
+- Static actors with trigger shapes; per-area gravity (global/override), area
+  gravity vectors, damping overrides, priority, monitorable and monitor
+  callbacks (area/body overlap monitoring is computed each step).
+
+### Queries (PhysicsDirectSpaceState3D)
+- Ray, point, shape overlap queries and `cast_motion` (used by
+  `CharacterBody3D.test_motion`).
+- `body_test_motion` via shape casts.
+- Collision exception support.
+
+### Contacts and events
+- Contact events (with contact data: position, normal, impulse, velocities),
+  trigger pairs, wake/sleep notifications.
+
+### Joints
+Real PhysX constraints are created and simulated:
+- `PinJoint3D` → `PxSphericalJoint` (point-to-point, free rotation).
+- `HingeJoint3D` → `PxRevoluteJoint` (hinge axis = Godot's local Z; limits
+  and motor via drive velocity/force limit).
+- `SliderJoint3D`, `ConeTwistJoint3D` and `Generic6DOFJoint3D` → `PxD6Joint`
+  (linear limits per axis, angular twist/swing limits, pyramid swing limits,
+  drives for springs and motors).
+- Joints are rebuilt when configured or when a body actor is (re)created;
+  joints referencing a freed body are released with it.
+
+### Tests
+- `tests/scene/test_physx_physics_server_3d.cpp` covers joint parameter
+  storage for pin/hinge/slider/cone-twist/6DOF and gravity-driven body
+  motion.
+
+## Known limitations (loose ends)
+
+These are intentionally not implemented in this MVP; they remain stored in
+Godot-side state where the corresponding Godot API exists:
+
+- **Soft bodies** (`SoftBody3D`): only state storage (mass, stiffness,
+  drag, pressure, damping coefficients, transform, collision layer/mask).
+  No deformable volume/surface simulation, no bounds computation, no point
+  manipulation (move/pin/impulse/force) or pinning.
+- **Vehicles** and **articulations** of the PhysX SDK: no integration.
+- **Character controllers** (`PxController`): not used; CharacterBody3D
+  uses `test_motion` instead.
+- **Point gravity** in areas (`gravity_is_point`) and **wind** are ignored.
+- **Collision priority** and **solver iteration counts** are stored on the
+  Godot side only (PhysX 5.13 has no per-constraint solver iteration API).
+- Joint limit softness/bias/damping and PinJoint bias/damping/impulse clamp
+  are stored but not forwarded to PhysX limit springs.
+- Sweep tests for triangle mesh / heightfield shapes are approximate
+  (no full triangle/heightfield sweep implementation).
+- Transforms with non-uniform scale are orthonormalized.
+- **2D**: there is no 2D engine anymore (GodotPhysics2D removed). PhysX has
+  no 2D API, so projects without a 2D engine fall back to the Dummy 2D
+  physics server (with a warning at startup).
+
+## Build notes
+
+- The PhysX sources are compiled through SCons (`modules/physx/SCsub`).
+- GPU/CUDA, PVD and OmniPVD sources are not built; this is a CPU-only
+  backend. The corresponding PhysX sources remain in
+  `thirdparty/physx` for future opt-in.
+- Windows: the SCsub selects the Windows foundation sources
+  (`source/foundation/windows/*`), so the module can target Windows when
+  building with MSVC/MinGW. This was not verified on this machine.
