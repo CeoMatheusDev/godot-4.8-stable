@@ -222,7 +222,15 @@ __attribute__((noreturn))
 void PxThreadImpl::kill()
 {
 	if(getThread(this)->state == ePxThreadStarted)
+	{
+#if defined(__ANDROID__)
+		// Bionic does not provide pthread_cancel; request a cooperative stop instead.
+		signalQuit();
+		waitForQuit();
+#else
 		pthread_cancel(getThread(this)->thread);
+#endif
+	}
 	getThread(this)->state = ePxThreadStopped;
 }
 
