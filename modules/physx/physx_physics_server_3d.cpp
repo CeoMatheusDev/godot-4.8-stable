@@ -271,7 +271,7 @@ Vector3 PhysXPhysicsServer3D::get_body_linear_velocity(PhysXBody3D *p_body) cons
 
 Vector3 PhysXPhysicsServer3D::get_body_angular_velocity(PhysXBody3D *p_body) const {
 	if (p_body->actor == nullptr) {
-		return p_body->mode == PS3DE::BODY_MODE_KINEMATIC ? p_body->angular_velocity : p_body->angular_velocity;
+		return p_body->angular_velocity;
 	}
 	if (p_body->mode == PS3DE::BODY_MODE_RIGID || p_body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
 		return to_godot(static_cast<physx::PxRigidDynamic *>(p_body->actor)->getAngularVelocity());
@@ -802,7 +802,7 @@ void PhysXPhysicsServer3D::ensure_body_actor(PhysXBody3D *p_body) {
 		if (p_body->continuous_cd) {
 			dynamic->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
 		}
-		const real_t sleep_threshold = map_get_or(p_body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, 0.1f);
+		const real_t sleep_threshold = map_get_or(p_body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1));
 		dynamic->setSleepThreshold((physx::PxReal)(p_body->can_sleep ? sleep_threshold : 0.0f));
 		if (p_body->sleeping) {
 			dynamic->putToSleep();
@@ -1260,7 +1260,7 @@ void PhysXPhysicsServer3D::space_set_param(RID p_space, PS3DE::SpaceParameter p_
 real_t PhysXPhysicsServer3D::space_get_param(RID p_space, PS3DE::SpaceParameter p_param) const {
 	const PhysXSpace3D *space = space_owner.get_or_null(p_space);
 	ERR_FAIL_NULL_V(space, 0.0);
-	return map_get_or(space->params, p_param, 0.0f);
+	return map_get_or(space->params, p_param, real_t(0.0));
 }
 
 PhysicsDirectSpaceState3D *PhysXPhysicsServer3D::space_get_direct_state(RID p_space) {
@@ -2055,7 +2055,7 @@ void PhysXPhysicsServer3D::body_set_state(RID p_body, PS3DE::BodyState p_state, 
 		case PS3DE::BODY_STATE_CAN_SLEEP: {
 			body->can_sleep = p_variant;
 			if (body->actor != nullptr && (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR)) {
-				const real_t threshold = body->space != nullptr ? map_get_or(body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, 0.1f) : 0.1;
+				const real_t threshold = body->space != nullptr ? map_get_or(body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1)) : real_t(0.1);
 				static_cast<physx::PxRigidDynamic *>(body->actor)->setSleepThreshold((physx::PxReal)(body->can_sleep ? threshold : 0.0f));
 			}
 		} break;
@@ -3003,7 +3003,7 @@ void PhysXPhysicsServer3D::pin_joint_set_param(RID p_joint, PS3DE::PinJointParam
 real_t PhysXPhysicsServer3D::pin_joint_get_param(RID p_joint, PS3DE::PinJointParam p_param) const {
 	const PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL_V(joint, 0.0);
-	return map_get_or(joint->params, (int)p_param, 0.0f);
+	return map_get_or(joint->params, (int)p_param, real_t(0.0));
 }
 
 void PhysXPhysicsServer3D::pin_joint_set_local_a(RID p_joint, const Vector3 &p_a) {
@@ -3061,7 +3061,7 @@ void PhysXPhysicsServer3D::hinge_joint_set_param(RID p_joint, PS3DE::HingeJointP
 real_t PhysXPhysicsServer3D::hinge_joint_get_param(RID p_joint, PS3DE::HingeJointParam p_param) const {
 	const PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL_V(joint, 0.0);
-	return map_get_or(joint->params, (int)p_param, 0.0f);
+	return map_get_or(joint->params, (int)p_param, real_t(0.0));
 }
 
 void PhysXPhysicsServer3D::hinge_joint_set_flag(RID p_joint, PS3DE::HingeJointFlag p_flag, bool p_enabled) {
@@ -3100,7 +3100,7 @@ void PhysXPhysicsServer3D::slider_joint_set_param(RID p_joint, PS3DE::SliderJoin
 real_t PhysXPhysicsServer3D::slider_joint_get_param(RID p_joint, PS3DE::SliderJointParam p_param) const {
 	const PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL_V(joint, 0.0);
-	return map_get_or(joint->params, (int)p_param, 0.0f);
+	return map_get_or(joint->params, (int)p_param, real_t(0.0));
 }
 
 void PhysXPhysicsServer3D::joint_make_cone_twist(RID p_joint, RID p_body_a, const Transform3D &p_local_frame_a, RID p_body_b, const Transform3D &p_local_frame_b) {
@@ -3126,7 +3126,7 @@ void PhysXPhysicsServer3D::cone_twist_joint_set_param(RID p_joint, PS3DE::ConeTw
 real_t PhysXPhysicsServer3D::cone_twist_joint_get_param(RID p_joint, PS3DE::ConeTwistJointParam p_param) const {
 	const PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL_V(joint, 0.0);
-	return map_get_or(joint->params, (int)p_param, 0.0f);
+	return map_get_or(joint->params, (int)p_param, real_t(0.0));
 }
 
 void PhysXPhysicsServer3D::joint_make_generic_6dof(RID p_joint, RID p_body_a, const Transform3D &p_local_frame_a, RID p_body_b, const Transform3D &p_local_frame_b) {
@@ -3153,7 +3153,7 @@ real_t PhysXPhysicsServer3D::generic_6dof_joint_get_param(RID p_joint, Vector3::
 	const PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL_V(joint, 0.0);
 	// Drive force/torque limits default to unlimited (FLT_MAX), matching the other backends.
-	const real_t default_value = (p_param == PS3DE::G6DOF_JOINT_LINEAR_DRIVE_FORCE_LIMIT || p_param == PS3DE::G6DOF_JOINT_ANGULAR_DRIVE_TORQUE_LIMIT) ? (real_t)FLT_MAX : 0.0f;
+	const real_t default_value = (p_param == PS3DE::G6DOF_JOINT_LINEAR_DRIVE_FORCE_LIMIT || p_param == PS3DE::G6DOF_JOINT_ANGULAR_DRIVE_TORQUE_LIMIT) ? (real_t)FLT_MAX : real_t(0.0);
 	return map_get_or(joint->params, g6dof_key(p_axis, p_param), default_value);
 }
 
