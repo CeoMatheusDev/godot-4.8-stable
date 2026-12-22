@@ -516,48 +516,141 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Convex polygon that fails to cook
 	server->free_rid(space);
 }
 
-TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Space solver iterations and contact offsets apply to bodies that already exist") {
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Contact max allowed penetration sets how far resting bodies sink") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	// A dynamic box dropped onto a static box settles at a height set by the allowed penetration.
+	const real_t penetrations[] = { 0.01, 0.2 };
+	real_t rest_heights[2] = { 0, 0 };
+	for (int p = 0; p < 2; p++) {
+		RID space = server->space_create();
+		server->space_set_active(space, true);
+		server->space_set_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION, penetrations[p]);
+
+		RID floor = server->body_create();
+		server->body_set_mode(floor, PS3DE::BODY_MODE_STATIC);
+		server->body_set_space(floor, space);
+		RID box_shape = server->box_shape_create();
+		server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+		server->body_add_shape(floor, box_shape, Transform3D());
+
+		RID dynamic_body = server->body_create();
+		server->body_set_mode(dynamic_body, PS3DE::BODY_MODE_RIGID);
+		server->body_set_space(dynamic_body, space);
+		server->body_set_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 3, 0)));
+		server->body_add_shape(dynamic_body, box_shape, Transform3D());
+
+		for (int i = 0; i < 300; i++) {
+			step_and_flush(server);
+		}
+		Transform3D transform = server->body_get_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM);
+		rest_heights[p] = transform.origin.y;
+
+		server->free_rid(dynamic_body);
+		server->free_rid(floor);
+		server->free_rid(box_shape);
+		server->free_rid(space);
+	}
+
+	// Without the mapping, both rest heights would be the same. The box sits about 1.0 when
+	// little penetration is allowed, and sinks noticeably further when more is allowed.
+	CHECK(rest_heights[0] > 0.9);
+	CHECK(rest_heights[0] - rest_heights[1] > 0.2);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Solver iterations change how far a stack sags, whether set before or after bodies exist") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	// Eight boxes stacked on a static floor. The top box's ideal height is 8.0.
+	// Space A sets the iterations before its bodies exist, space B changes them afterwards.
+	real_t top_heights[2] = { 0, 0 };
+	for (int s = 0; s < 2; s++) {
+		RID space = server->space_create();
+		server->space_set_active(space, true);
+		if (s == 0) {
+			server->space_set_param(space, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, 64);
+		}
+
+		RID floor = server->body_create();
+		server->body_set_mode(floor, PS3DE::BODY_MODE_STATIC);
+		server->body_set_space(floor, space);
+		RID box_shape = server->box_shape_create();
+		server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+		server->body_add_shape(floor, box_shape, Transform3D());
+
+		LocalVector<RID> stack;
+		for (int i = 0; i < 8; i++) {
+			RID body = server->body_create();
+			server->body_set_mode(body, PS3DE::BODY_MODE_RIGID);
+			server->body_set_space(body, space);
+			server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 1.0 + i + 0.05, 0)));
+			server->body_add_shape(body, box_shape, Transform3D());
+			stack.push_back(body);
+		}
+		if (s == 1) {
+			server->space_set_param(space, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, 1);
+		}
+
+		for (int i = 0; i < 300; i++) {
+			step_and_flush(server);
+		}
+		Transform3D transform = server->body_get_state(stack[7], PS3DE::BODY_STATE_TRANSFORM);
+		top_heights[s] = transform.origin.y;
+
+		for (RID body : stack) {
+			server->free_rid(body);
+		}
+		server->free_rid(floor);
+		server->free_rid(box_shape);
+		server->free_rid(space);
+	}
+
+	// Fewer iterations leave the stack sagging further.
+	CHECK(top_heights[0] > 7.6);
+	CHECK(top_heights[0] - top_heights[1] > 0.2);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shape collide reports the other shape's surface point for penetrating pairs") {
 	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
 	REQUIRE(server != nullptr);
 	server->set_active(true);
 
 	RID space = server->space_create();
 	server->space_set_active(space, true);
-
-	RID static_body = server->body_create();
-	server->body_set_mode(static_body, PS3DE::BODY_MODE_STATIC);
-	server->body_set_space(static_body, space);
-
-	RID dynamic_body = server->body_create();
-	server->body_set_mode(dynamic_body, PS3DE::BODY_MODE_RIGID);
-	server->body_set_space(dynamic_body, space);
-	server->body_set_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 10, 0)));
-
 	RID box_shape = server->box_shape_create();
 	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
-	server->body_add_shape(static_body, box_shape, Transform3D());
-	server->body_add_shape(dynamic_body, box_shape, Transform3D());
+	RID wall = server->body_create();
+	server->body_set_mode(wall, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(wall, space);
+	server->body_add_shape(wall, box_shape);
 
-	// Change the parameters after the shapes and actors exist, which takes the update path
-	// rather than the creation path.
-	server->space_set_param(space, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, 4);
-	server->space_set_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION, 0.2);
-	server->space_set_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION, 0.005);
+	// The sphere surface reaches x = 0.45, which is 0.05 inside the box face at x = 0.5.
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.1);
+	PS3DT::ShapeParameters parameters;
+	parameters.shape_rid = sphere_shape;
+	parameters.transform = Transform3D(Basis(), Vector3(0.55, 0, 0));
 
-	CHECK(server->space_get_param(space, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS) == 4);
-	CHECK(server->space_get_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION) == doctest::Approx(real_t(0.2)));
-	CHECK(server->space_get_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION) == doctest::Approx(real_t(0.005)));
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	Vector<Vector3> results;
+	results.resize(4);
+	int count = 0;
+	REQUIRE(state->collide_shape(parameters, results.ptrw(), 2, count));
+	REQUIRE(count == 2);
 
-	// The body still simulates with the new settings.
-	step_and_flush(server);
-	step_and_flush(server);
-	Transform3D transform = server->body_get_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM);
-	CHECK(transform.origin.y < 10.0);
+	// The first point lies on the query sphere, the second on the box face it penetrates.
+	CHECK(results[0].x == doctest::Approx(real_t(0.45)).epsilon(0.01));
+	CHECK(results[1].x == doctest::Approx(real_t(0.5)).epsilon(0.01));
 
-	server->free_rid(box_shape);
-	server->free_rid(dynamic_body);
-	server->free_rid(static_body);
+	server->free_rid(wall);
+	server->free_rid(sphere_shape);
 	server->free_rid(space);
+	server->free_rid(box_shape);
 }
 
 } // namespace TestPhysxPhysicsServer3D
