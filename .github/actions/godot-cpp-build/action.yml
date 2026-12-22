@@ -37,4 +37,9 @@ runs:
       shell: sh
       env:
         SCONS_CACHE: ${{ inputs.scons-cache }}
-      run: scons --directory=./godot-cpp/test "gdextension_dir=${{ github.workspace }}" ${{ inputs.scons-flags }}
+      run: |
+        # GNU sh rejects a single command argument over 128 KiB, and long workspace
+        # paths can make the 1000+ `ar` inputs overflow. Build from a short path.
+        rm -rf /tmp/godot-cpp
+        cp -a godot-cpp /tmp/godot-cpp
+        scons --directory=/tmp/godot-cpp/test "gdextension_dir=${{ github.workspace }}" ${{ inputs.scons-flags }}
