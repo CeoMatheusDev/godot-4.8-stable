@@ -11,12 +11,16 @@ namespace physx
 namespace aos
 {
 
+#if PX_VC
 #define PX_GLOBALCONST extern const __declspec(selectany)
+#else
+#define PX_GLOBALCONST const
+#endif
 
-__declspec(align(16)) struct PX_VECTORF32
+PX_ALIGN_PREFIX(16) struct PX_VECTORF32
 {
 	float f[4];
-};
+} PX_ALIGN_SUFFIX(16);
 
 PX_GLOBALCONST PX_VECTORF32 g_PXSinCoefficients0 = { { 1.0f, -0.166666667f, 8.333333333e-3f, -1.984126984e-4f } };
 PX_GLOBALCONST PX_VECTORF32

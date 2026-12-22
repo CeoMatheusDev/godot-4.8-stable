@@ -14,6 +14,7 @@
 
 #include <math.h>
 #include <float.h>
+#include <string.h>
 
 #if !PX_DOXYGEN
 namespace physx
@@ -103,7 +104,9 @@ PX_CUDA_CALLABLE PX_FORCE_INLINE bool isFinite(float a)
 	// clang folds std::isfinite and exponent bit tests to true when finite math is assumed
 	return (0 == ((_FPCLASS_SNAN | _FPCLASS_QNAN | _FPCLASS_NINF | _FPCLASS_PINF) & _fpclass(a)));
 #else
-	return (reinterpret_cast<const PxU32&>(a) & 0x7f800000) != 0x7f800000;
+	PxU32 bits;
+	memcpy(&bits, &a, sizeof(bits));
+	return (bits & 0x7f800000) != 0x7f800000;
 #endif
 }
 
@@ -115,7 +118,9 @@ PX_CUDA_CALLABLE PX_FORCE_INLINE bool isFinite(double a)
 #elif defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
 	return (0 == ((_FPCLASS_SNAN | _FPCLASS_QNAN | _FPCLASS_NINF | _FPCLASS_PINF) & _fpclass(a)));
 #else
-	return (reinterpret_cast<const PxU64&>(a) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
+	PxU64 bits;
+	memcpy(&bits, &a, sizeof(bits));
+	return (bits & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 #endif
 }
 

@@ -359,7 +359,7 @@ struct A {
 This declaration style is parsed correctly by Visual Assist.
 */
 #ifndef PX_ALIGN
-	#if PX_WINDOWS_FAMILY
+	#if PX_VC
 		#define PX_ALIGN(alignment, decl) __declspec(align(alignment)) decl
 		#define PX_ALIGN_PREFIX(alignment) __declspec(align(alignment))
 		#define PX_ALIGN_SUFFIX(alignment)
@@ -367,6 +367,10 @@ This declaration style is parsed correctly by Visual Assist.
 		#define PX_ALIGN(alignment, decl) decl __attribute__((aligned(alignment)))
 		#define PX_ALIGN_PREFIX(alignment)
 		#define PX_ALIGN_SUFFIX(alignment) __attribute__((aligned(alignment)))
+	#elif PX_WINDOWS_FAMILY
+		#define PX_ALIGN(alignment, decl) __declspec(align(alignment)) decl
+		#define PX_ALIGN_PREFIX(alignment) __declspec(align(alignment))
+		#define PX_ALIGN_SUFFIX(alignment)
 	#elif PX_CUDA_COMPILER
 		#define PX_ALIGN(alignment, decl) __align__(alignment) decl
 		#define PX_ALIGN_PREFIX(alignment)

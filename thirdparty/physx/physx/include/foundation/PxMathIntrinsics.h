@@ -23,7 +23,7 @@
 /**
 Platform specific defines
 */
-#if PX_WINDOWS_FAMILY
+#if PX_VC
 #pragma intrinsic(abs)
 #pragma intrinsic(labs)
 #endif

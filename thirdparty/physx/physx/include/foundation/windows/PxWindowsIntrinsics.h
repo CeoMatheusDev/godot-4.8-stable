@@ -16,23 +16,33 @@
 #error "This file should only be included by Windows builds!!"
 #endif
 
+#if PX_VC
 #pragma intrinsic(memcmp)
 #pragma intrinsic(memcpy)
 #pragma intrinsic(memset)
+#endif
 
+#if PX_VC
 #pragma warning(push)
 //'symbol' is not defined as a preprocessor macro, replacing with '0' for 'directives'
 #pragma warning(disable : 4668)
 #if PX_VC == 10
 #pragma warning(disable : 4987) // nonstandard extension used: 'throw (...)'
 #endif
+#endif
 #include <intrin.h>
+#if PX_VC
 #pragma warning(pop)
+#endif
 
+#if PX_VC
 #pragma warning(push)
 #pragma warning(disable : 4985) // 'symbol name': attributes not present on previous declaration
+#endif
 #include <math.h>
+#if PX_VC
 #pragma warning(pop)
+#endif
 
 #include <float.h>
 // do not include for ARM target
@@ -40,8 +50,10 @@
 #include <mmintrin.h>
 #endif
 
+#if PX_VC
 #pragma intrinsic(_BitScanForward)
 #pragma intrinsic(_BitScanReverse)
+#endif
 
 #if !PX_DOXYGEN
 namespace physx
