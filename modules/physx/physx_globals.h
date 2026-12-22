@@ -38,17 +38,13 @@
 // PxPhysicsAPI.h includes PxSamplingExt.h, which intentionally uses virtual inheritance.
 // GCC enables -Wvirtual-inheritance for dev/SCU builds, and that third-party warning is
 // promoted to an error by Godot's warning policy. Keep the suppression scoped to PhysX.
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wvirtual-inheritance"
-#elif defined(__GNUC__)
+// Clang has no -Wvirtual-inheritance group; naming it in a pragma is itself an error under -Werror.
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wvirtual-inheritance"
 #endif
 #include "PxPhysicsAPI.h"
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#elif defined(__GNUC__)
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
 
