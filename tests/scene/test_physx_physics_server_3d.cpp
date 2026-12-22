@@ -358,6 +358,94 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] CharacterBody-style motion tests 
 	server->free_rid(box_shape);
 }
 
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shape collide inflates the query by its margin") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+	RID wall = server->body_create();
+	server->body_set_mode(wall, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(wall, space);
+	server->body_add_shape(wall, box_shape);
+
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.1);
+
+	// The sphere surface is 0.05 away from the box face at x = 0.5.
+	PS3DT::ShapeParameters parameters;
+	parameters.shape_rid = sphere_shape;
+	parameters.transform = Transform3D(Basis(), Vector3(0.65, 0, 0));
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	Vector<Vector3> results;
+	results.resize(64);
+	int count = 0;
+
+	parameters.margin = 0.01;
+	CHECK_FALSE(state->collide_shape(parameters, results.ptrw(), 32, count));
+	CHECK(count == 0);
+
+	// With a margin larger than the gap, the inflated sphere touches the wall.
+	parameters.margin = 0.1;
+	CHECK(state->collide_shape(parameters, results.ptrw(), 32, count));
+	CHECK(count == 2);
+	CHECK(results[0].x < 0.65);
+	CHECK(results[0].x > 0.4);
+
+	server->free_rid(wall);
+	server->free_rid(sphere_shape);
+	server->free_rid(space);
+	server->free_rid(box_shape);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shape collide reports every overlapping pair") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+
+	// More overlapping bodies than the former fixed buffer of 256 hits.
+	constexpr int body_count = 300;
+	LocalVector<RID> bodies;
+	for (int i = 0; i < body_count; i++) {
+		RID body = server->body_create();
+		server->body_set_mode(body, PS3DE::BODY_MODE_STATIC);
+		server->body_set_space(body, space);
+		server->body_add_shape(body, box_shape);
+		bodies.push_back(body);
+	}
+
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.1);
+	PS3DT::ShapeParameters parameters;
+	parameters.shape_rid = sphere_shape;
+	parameters.transform = Transform3D();
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	Vector<Vector3> results;
+	results.resize(2 * (body_count + 1));
+	int count = 0;
+	CHECK(state->collide_shape(parameters, results.ptrw(), body_count + 1, count));
+	CHECK(count == 2 * body_count);
+
+	for (RID body : bodies) {
+		server->free_rid(body);
+	}
+	server->free_rid(sphere_shape);
+	server->free_rid(space);
+	server->free_rid(box_shape);
+}
+
 } // namespace TestPhysxPhysicsServer3D
 
 #endif // PHYSICS_3D_DISABLED

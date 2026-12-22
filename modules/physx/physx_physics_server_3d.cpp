@@ -398,6 +398,46 @@ static real_t geometry_volume(PhysXShape3D *p_shape) {
 	}
 }
 
+// Cooks a convex hull. If PhysX rejects the first attempt, retries with settings that tolerate
+// near-degenerate input and hulls that exceed the 255 vertex limit. Returns null if all attempts fail.
+static physx::PxConvexMesh *physx_cook_convex_hull(const LocalVector<physx::PxVec3> &p_points) {
+	const physx::PxConvexFlags attempts[] = {
+		physx::PxConvexFlags(physx::PxConvexFlag::eCOMPUTE_CONVEX),
+		physx::PxConvexFlags(physx::PxConvexFlag::eCOMPUTE_CONVEX | physx::PxConvexFlag::ePLANE_SHIFTING),
+		physx::PxConvexFlags(physx::PxConvexFlag::eCOMPUTE_CONVEX | physx::PxConvexFlag::ePLANE_SHIFTING | physx::PxConvexFlag::eQUANTIZE_INPUT),
+	};
+	for (const physx::PxConvexFlags &flags : attempts) {
+		physx::PxConvexMeshDesc desc;
+		desc.points.count = p_points.size();
+		desc.points.stride = sizeof(physx::PxVec3);
+		desc.points.data = p_points.ptr();
+		desc.flags = flags;
+		desc.vertexLimit = 255;
+		physx::PxConvexMesh *mesh = PxCreateConvexMesh(*physx_get_cooking_params(), desc);
+		if (mesh != nullptr) {
+			return mesh;
+		}
+	}
+	return nullptr;
+}
+
+// Maps Godot's space contact parameters onto PhysX shape offsets. Contacts are generated within
+// the contact offset, and shapes may penetrate by at most the negated rest offset.
+static void physx_apply_contact_offsets(physx::PxShape *p_shape, const PhysXSpace3D *p_space) {
+	const real_t separation = map_get_or(p_space->params, PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION, real_t(0.05));
+	const real_t penetration = map_get_or(p_space->params, PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION, real_t(0.01));
+	// The contact offset must stay strictly above the rest offset, which is never positive here.
+	p_shape->setContactOffset((physx::PxReal)MAX(separation, real_t(0.0001)));
+	p_shape->setRestOffset((physx::PxReal)-MAX(penetration, real_t(0)));
+}
+
+// Maps Godot's solver iteration count onto the position iterations of a PhysX dynamic actor.
+// Velocity iterations keep the PhysX default.
+static void physx_apply_solver_iterations(physx::PxRigidDynamic *p_actor, const PhysXSpace3D *p_space) {
+	const int iterations = CLAMP((int)map_get_or(p_space->params, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, real_t(16)), 1, 255);
+	p_actor->setSolverIterationCounts((physx::PxU32)iterations);
+}
+
 bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 	// Bump the generation before cooking. Even failed cooks invalidate every PxShape
 	// made from the previous geometry and must detach those stale references.
@@ -458,12 +498,7 @@ bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 				points.push_back(physx::PxVec3(ring_point.x, -(physx::PxReal)height * 0.5f, ring_point.z));
 				points.push_back(physx::PxVec3(ring_point.x, (physx::PxReal)height * 0.5f, ring_point.z));
 			}
-			physx::PxConvexMeshDesc desc;
-			desc.points.count = points.size();
-			desc.points.stride = sizeof(physx::PxVec3);
-			desc.points.data = points.ptr();
-			desc.flags = physx::PxConvexFlag::eCOMPUTE_CONVEX;
-			p_shape->convex_mesh = PxCreateConvexMesh(*physx_get_cooking_params(), desc);
+			p_shape->convex_mesh = physx_cook_convex_hull(points);
 			ERR_FAIL_NULL_V_MSG(p_shape->convex_mesh, false, "Failed to cook PhysX cylinder shape.");
 			p_shape->convex_geometry = physx::PxConvexMeshGeometry(p_shape->convex_mesh);
 			p_shape->geometry = &p_shape->convex_geometry;
@@ -479,27 +514,12 @@ bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 			for (int i = 0; i < vertices.size(); i++) {
 				points[i] = to_px(vertices[i]);
 			}
-			physx::PxConvexMeshDesc desc;
-			desc.points.count = points.size();
-			desc.points.stride = sizeof(physx::PxVec3);
-			desc.points.data = points.ptr();
-			desc.flags = physx::PxConvexFlag::eCOMPUTE_CONVEX;
-			p_shape->convex_mesh = PxCreateConvexMesh(*physx_get_cooking_params(), desc);
+			p_shape->convex_mesh = physx_cook_convex_hull(points);
 			if (p_shape->convex_mesh == nullptr) {
-				// Fall back to the AABB so the shape still collides approximately.
-				AABB aabb;
-				for (int i = 0; i < vertices.size(); i++) {
-					if (i == 0) {
-						aabb.position = vertices[i];
-					} else {
-						aabb.expand_to(vertices[i]);
-					}
-				}
-				const Vector3 half = aabb.get_size() * 0.5f + Vector3(margin, margin, margin) + Vector3(0.001f, 0.001f, 0.001f);
-				p_shape->box_geometry = physx::PxBoxGeometry(to_px(half));
-				p_shape->geometry = &p_shape->box_geometry;
+				// No approximation is substituted silently: the shape is disabled and the error is reported.
 				p_shape->convex_geometry.convexMesh = nullptr;
-				WARN_PRINT("PhysX failed to cook convex polygon shape, falling back to its AABB box.");
+				p_shape->geometry = nullptr;
+				ERR_PRINT(vformat("PhysX failed to cook a convex polygon shape with %d vertices, even with tolerant settings. The shape will not collide.", vertices.size()));
 				break;
 			}
 			p_shape->convex_geometry = physx::PxConvexMeshGeometry(p_shape->convex_mesh);
@@ -635,6 +655,9 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXBody3D *p_body, int p_inde
 		return;
 	}
 	attachment.px_shape->setLocalPose(to_px(attachment_local_transform(attachment.shape, attachment.transform)));
+	if (p_body->space != nullptr) {
+		physx_apply_contact_offsets(attachment.px_shape, p_body->space);
+	}
 	attachment.px_shape->setSimulationFilterData(physx::PxFilterData(p_body->collision_layer, p_body->collision_mask, 0, 0));
 	attachment.px_shape->setQueryFilterData(physx::PxFilterData(p_body->collision_layer, p_body->collision_mask, 0, 0));
 	p_body->actor->attachShape(*attachment.px_shape);
@@ -786,6 +809,9 @@ void PhysXPhysicsServer3D::ensure_body_actor(PhysXBody3D *p_body) {
 	p_body->prev_transform = get_body_transform(p_body);
 	p_body->space->scene->addActor(*actor);
 	actor_to_body[actor] = p_body;
+	if (p_body->mode != PS3DE::BODY_MODE_STATIC) {
+		physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(actor), p_body->space);
+	}
 
 	for (int i = 0; i < p_body->shapes.size(); i++) {
 		attach_shape_to_actor(p_body, i);
@@ -1253,8 +1279,23 @@ void PhysXPhysicsServer3D::space_set_param(RID p_space, PS3DE::SpaceParameter p_
 			}
 		}
 	}
-	// TODO(physx): contact recycle/separation/bias and solver iteration counts have no direct
-	// PxScene equivalent in SDK 5.13 (solver iterations are per-island); values are stored only.
+	if (p_param == PS3DE::SPACE_PARAM_SOLVER_ITERATIONS) {
+		for (PhysXBody3D *body : space->bodies) {
+			if (body->actor != nullptr && body->mode != PS3DE::BODY_MODE_STATIC) {
+				physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(body->actor), space);
+			}
+		}
+	}
+	if (p_param == PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION || p_param == PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION) {
+		for (PhysXBody3D *body : space->bodies) {
+			for (const PhysXShapeAttachment &attachment : body->shapes) {
+				if (attachment.px_shape != nullptr) {
+					physx_apply_contact_offsets(attachment.px_shape, space);
+				}
+			}
+		}
+	}
+	// Contact recycle radius and default bias have no PhysX equivalent; they are stored only.
 }
 
 real_t PhysXPhysicsServer3D::space_get_param(RID p_space, PS3DE::SpaceParameter p_param) const {
@@ -1495,7 +1536,8 @@ void PhysXPhysicsServer3D::area_set_param(RID p_area, PS3DE::AreaParameter p_par
 			area->priority = p_value;
 		} break;
 		default: {
-			// Wind parameters are a loose end: PhysX has no direct equivalent and they are ignored.
+			// Wind only applies to soft bodies in Godot's API (see PhysicsServer3D docs). Soft bodies are not
+			// simulated by this module, so the wind parameters are stored only.
 		} break;
 	}
 	if (area->space != nullptr && area->space->default_area == area) {
