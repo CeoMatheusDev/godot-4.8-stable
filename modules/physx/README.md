@@ -39,8 +39,10 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
 - `collide_shape` inflates box, sphere and capsule query shapes by the query
   margin and reports every overlapping pair without a fixed hit cap. Convex and
   mesh query shapes ignore the query margin (PhysX cannot inflate them).
-  Reported points are approximate closest points between the surfaces, not an
-  exact contact manifold.
+  Each pair's normal and depth come from PhysX `computePenetration`. The points
+  are approximations of the surface points along that normal, not an exact
+  contact manifold. If PhysX cannot provide a penetration vector, the points
+  fall back to alternating closest-point projections.
 - `body_test_motion` via shape casts.
 - Collision exception support.
 
