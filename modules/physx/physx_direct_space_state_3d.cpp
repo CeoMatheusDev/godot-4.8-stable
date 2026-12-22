@@ -1,7 +1,36 @@
-#include "physx_physics_server_3d.h"
+/**************************************************************************/
+/*  physx_direct_space_state_3d.cpp                                       */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
 
 #include "geometry/PxGeometryQuery.h"
 #include "geometry/PxGeometryQueryFlags.h"
+#include "physx_physics_server_3d.h"
 
 namespace {
 
@@ -449,6 +478,51 @@ bool PhysXDirectSpaceState3D::cast_motion(const PS3DT::ShapeParameters &p_parame
 	return true;
 }
 
+// Collects every touching shape of an overlap query. Results are not limited to a fixed
+// buffer size: PhysX delivers them in batches through processTouches().
+class PhysXOverlapCollector : public physx::PxOverlapCallback {
+	physx::PxOverlapHit batch[32];
+
+public:
+	LocalVector<physx::PxOverlapHit> hits;
+
+	PhysXOverlapCollector() :
+			physx::PxOverlapCallback(batch, 32) {}
+
+	physx::PxAgain processTouches(const physx::PxOverlapHit *p_buffer, physx::PxU32 p_count) override {
+		for (physx::PxU32 i = 0; i < p_count; i++) {
+			hits.push_back(p_buffer[i]);
+		}
+		return true;
+	}
+};
+
+// Returns the geometry used by a shape query inflated by the query margin. Box, sphere and capsule
+// geometry is inflated analytically. Convex and mesh geometry cannot be inflated, so it is returned
+// unchanged and its query margin is ignored.
+static const physx::PxGeometry *physx_inflate_query_geometry(const physx::PxGeometry &p_geometry, real_t p_margin, physx::PxBoxGeometry &r_box, physx::PxSphereGeometry &r_sphere, physx::PxCapsuleGeometry &r_capsule) {
+	const physx::PxReal margin = (physx::PxReal)p_margin;
+	switch (p_geometry.getType()) {
+		case physx::PxGeometryType::eSPHERE: {
+			const physx::PxSphereGeometry &sphere = static_cast<const physx::PxSphereGeometry &>(p_geometry);
+			r_sphere = physx::PxSphereGeometry(sphere.radius + margin);
+			return &r_sphere;
+		}
+		case physx::PxGeometryType::eBOX: {
+			const physx::PxBoxGeometry &box = static_cast<const physx::PxBoxGeometry &>(p_geometry);
+			r_box = physx::PxBoxGeometry(box.halfExtents + physx::PxVec3(margin, margin, margin));
+			return &r_box;
+		}
+		case physx::PxGeometryType::eCAPSULE: {
+			const physx::PxCapsuleGeometry &capsule = static_cast<const physx::PxCapsuleGeometry &>(p_geometry);
+			r_capsule = physx::PxCapsuleGeometry(capsule.radius + margin, capsule.halfHeight);
+			return &r_capsule;
+		}
+		default:
+			return &p_geometry;
+	}
+}
+
 bool PhysXDirectSpaceState3D::collide_shape(const PS3DT::ShapeParameters &p_parameters, Vector3 *r_results, int p_result_max, int &r_result_count) {
 	r_result_count = 0;
 	ERR_FAIL_NULL_V(server, false);
@@ -478,43 +552,49 @@ bool PhysXDirectSpaceState3D::collide_shape(const PS3DT::ShapeParameters &p_para
 	PhysXQueryFilterCallback filter = make_filter(server, p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas, false, p_parameters.exclude, true);
 
 	const int max_pairs = p_result_max;
-	const int max_hits = MIN(max_pairs, 256);
-	LocalVector<physx::PxOverlapHit> hits;
-	hits.resize(max_hits);
-	physx::PxOverlapBuffer overlap_buffer(hits.ptr(), (physx::PxU32)max_hits);
 	const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_parameters.collision_mask);
-	// Inflate by the query margin through a sweep of zero length is not supported for all
-	// geometries, so overlap with the shape expanded proportionally is approximated by the
-	// sweep inflation path when supported, and by a plain overlap otherwise.
-	SweepHitInfo sweep;
-	if (geometry_supports_sweep(shape->geometry) && p_parameters.margin > 0.0f) {
-		sweep = sweep_geometry(space->scene, shape->geometry, pose, Vector3(0, 0, -1) * 0.001f, p_parameters.margin, filter);
-	}
-	space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags());
 
+	// Godot inflates the query shape by the margin. Overlaps are therefore tested against the
+	// inflated geometry, which also reports shapes that are separated by less than the margin.
+	physx::PxBoxGeometry inflated_box;
+	physx::PxSphereGeometry inflated_sphere;
+	physx::PxCapsuleGeometry inflated_capsule;
+	const physx::PxGeometry *query_geometry = shape->geometry;
+	if (p_parameters.margin > 0.0f) {
+		query_geometry = physx_inflate_query_geometry(*shape->geometry, p_parameters.margin, inflated_box, inflated_sphere, inflated_capsule);
+	}
+
+	PhysXOverlapCollector collector;
+	space->scene->overlap(*query_geometry, to_px(pose), collector, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags());
+
+	const physx::PxTransform query_transform = to_px(pose);
 	int pair_count = 0;
-	for (physx::PxU32 i = 0; i < overlap_buffer.nbTouches && pair_count < max_pairs; i++) {
-		const physx::PxOverlapHit &hit = overlap_buffer.touches[i];
+	for (const physx::PxOverlapHit &hit : collector.hits) {
+		if (pair_count >= max_pairs) {
+			break;
+		}
 		if (hit.actor == nullptr || hit.shape == nullptr) {
 			continue;
 		}
-		const Transform3D other_pose = to_godot(hit.actor->getGlobalPose()) * to_godot(hit.shape->getLocalPose());
-		physx::PxVec3 closest_other;
-		const physx::PxReal dist = physx::PxGeometryQuery::pointDistance(to_px(pose.origin), hit.shape->getGeometry(), to_px(other_pose), &closest_other);
-		if (dist < 0.0f) {
-			continue;
+		const physx::PxTransform other_transform = hit.actor->getGlobalPose() * hit.shape->getLocalPose();
+
+		// Approximate the closest pair of surface points by alternating projections between the
+		// two shapes, starting from the other shape's origin.
+		physx::PxVec3 own_point = query_transform.p;
+		physx::PxVec3 other_point = other_transform.p;
+		physx::PxVec3 probe = other_transform.p;
+		for (int iteration = 0; iteration < 4; iteration++) {
+			physx::PxGeometryQuery::pointDistance(probe, *query_geometry, query_transform, &own_point);
+			physx::PxGeometryQuery::pointDistance(own_point, hit.shape->getGeometry(), other_transform, &other_point);
+			probe = other_point;
 		}
-		physx::PxVec3 closest_own;
-		physx::PxGeometryQuery::pointDistance(closest_other, *shape->geometry, to_px(pose), &closest_own);
-		const Vector3 own_point = to_godot(closest_own);
-		const Vector3 other_point = to_godot(closest_other);
+
 		if (r_result_count + 1 < p_result_max * 2) {
-			r_results[r_result_count++] = own_point;
-			r_results[r_result_count++] = other_point;
+			r_results[r_result_count++] = to_godot(own_point);
+			r_results[r_result_count++] = to_godot(other_point);
 		}
 		pair_count++;
 	}
-	(void)sweep;
 	return r_result_count > 0;
 }
 

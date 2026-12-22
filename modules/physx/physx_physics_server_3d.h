@@ -39,15 +39,15 @@
 #include "core/templates/rid_owner.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
-class PhysXArea3D;
-class PhysXBody3D;
+struct PhysXArea3D;
+struct PhysXBody3D;
 class PhysXDirectBodyState3D;
 class PhysXDirectSpaceState3D;
-class PhysXJoint3D;
+struct PhysXJoint3D;
 class PhysXPhysicsServer3D;
-class PhysXShape3D;
-class PhysXSoftBody3D;
-class PhysXSpace3D;
+struct PhysXShape3D;
+struct PhysXSoftBody3D;
+struct PhysXSpace3D;
 
 struct PhysXShape3D {
 	RID rid;
@@ -191,8 +191,7 @@ struct PhysXAreaOverlap {
 
 struct PhysXAreaOverlapHasher {
 	static _FORCE_INLINE_ uint32_t hash(const PhysXAreaOverlap &p_overlap) {
-		uint32_t h = hash_murmur3_one_32((uint32_t)(uintptr_t)p_overlap.other);
-		h = hash_murmur3_one_32((uint32_t)((uintptr_t)p_overlap.other >> 32), h);
+		uint32_t h = hash_murmur3_one_64((uint64_t)(uintptr_t)p_overlap.other);
 		h = hash_murmur3_one_32((uint32_t)(p_overlap.other_shape + 1), h);
 		h = hash_murmur3_one_32((uint32_t)(p_overlap.self_shape + 1), h);
 		h = hash_murmur3_one_32(p_overlap.is_area ? 0x9e3779b9u : 0u, h);

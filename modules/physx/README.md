@@ -12,6 +12,9 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
   (cooked via PhysX convex cooking), triangle mesh, heightfield, plane.
 - Margins, custom solver bias (stored; PhysX has no direct equivalent),
   shapes attached to bodies and areas with transforms/disabled flags.
+- Convex hulls are cooked with tolerant retries (plane shifting, quantized
+  input). A hull that still cannot be cooked is reported with an error and the
+  shape is disabled; no bounding-box substitute is used.
 
 ### Bodies (PhysicsBody3D)
 - Static, kinematic (driven via `setKinematicTarget`) and rigid bodies.
@@ -33,6 +36,11 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
 ### Queries (PhysicsDirectSpaceState3D)
 - Ray, point, shape overlap queries and `cast_motion` (used by
   `CharacterBody3D.test_motion`).
+- `collide_shape` inflates box, sphere and capsule query shapes by the query
+  margin and reports every overlapping pair without a fixed hit cap. Convex and
+  mesh query shapes ignore the query margin (PhysX cannot inflate them).
+  Reported points are approximate closest points between the surfaces, not an
+  exact contact manifold.
 - `body_test_motion` via shape casts.
 - Collision exception support.
 
@@ -71,11 +79,21 @@ Godot-side state where the corresponding Godot API exists:
 - **Vehicles** and **articulations** of the PhysX SDK: no integration.
 - **Character controllers** (`PxController`): not used; CharacterBody3D
   uses `test_motion` instead.
-- **Wind**, **collision priority**, and **solver iteration counts** are stored
-  but not simulated (PhysX 5.13 has no direct equivalents for all of these
-  Godot settings).
+- **Solver iterations** (`SPACE_PARAM_SOLVER_ITERATIONS`) set the position
+  iterations of every dynamic and kinematic actor. Velocity iterations keep the
+  PhysX default of 1.
+- **Contact offsets** map `SPACE_PARAM_CONTACT_MAX_SEPARATION` to the shape
+  contact offset and `SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION` to the
+  negated shape rest offset. Changing these parameters updates existing shapes.
+- **Wind** is stored only. Godot's API applies wind only to `SoftBody3D`, and
+  soft bodies are not simulated by this module.
+- **Collision priority**, the contact recycle radius and the default contact
+  bias are stored only: PhysX has no direct equivalents, and PhysX's bounce
+  threshold is not exposed to Godot's API.
 - Joint limit softness/bias/damping and PinJoint bias/damping/impulse clamp
-  are stored but not forwarded to PhysX limit springs.
+  are stored but not forwarded to PhysX limit springs. Godot's softness values
+  are dimensionless factors without a direct conversion to PhysX stiffness and
+  damping; a physical model is needed first.
 - Sweep tests for triangle mesh / heightfield shapes are approximate
   (no full triangle/heightfield sweep implementation).
 - Transforms with non-uniform scale are orthonormalized.

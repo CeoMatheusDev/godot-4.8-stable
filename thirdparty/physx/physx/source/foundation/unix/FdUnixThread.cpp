@@ -9,7 +9,7 @@
 #include "foundation/PxThread.h"
 
 #include <math.h>
-#if !PX_APPLE_FAMILY && !defined(__CYGWIN__) && !PX_EMSCRIPTEN
+#if !PX_APPLE_FAMILY && !defined(__CYGWIN__) && !PX_EMSCRIPTEN && !defined(__ANDROID__)
 #include <bits/local_lim.h> // PTHREAD_STACK_MIN
 #endif
 #include <stdio.h>
@@ -222,7 +222,15 @@ __attribute__((noreturn))
 void PxThreadImpl::kill()
 {
 	if(getThread(this)->state == ePxThreadStarted)
+	{
+#if defined(__ANDROID__)
+		// Bionic does not provide pthread_cancel; request a cooperative stop instead.
+		signalQuit();
+		waitForQuit();
+#else
 		pthread_cancel(getThread(this)->thread);
+#endif
+	}
 	getThread(this)->state = ePxThreadStopped;
 }
 

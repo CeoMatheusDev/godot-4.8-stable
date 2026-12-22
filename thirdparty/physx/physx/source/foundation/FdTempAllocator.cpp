@@ -41,7 +41,8 @@ void* PxTempAllocator::allocate(size_t size, const char* filename, PxI32 line)
 	if(!size)
 		return 0;
 
-	PxU32 index = PxMax(PxHighestSetBit(PxU32(size) + sizeof(Chunk) - 1), sMinIndex);
+	const PxU64 size_with_header = PxU64(size) + PxU64(sizeof(Chunk)) - 1;
+	PxU32 index = PxMax(PxHighestSetBit(size_with_header), sMinIndex);
 
 	Chunk* chunk = 0;
 	if(index < sMaxIndex)
