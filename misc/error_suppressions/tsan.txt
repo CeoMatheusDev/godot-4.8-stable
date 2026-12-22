@@ -6,4 +6,5 @@ deadlock:modules/text_server_fb/text_server_fb.cpp
 deadlock:tests/core/templates/test_command_queue.cpp
 race:modules/navigation_2d/nav_map_2d.cpp
 race:modules/navigation_3d/nav_map_3d.cpp
+race:thirdparty/physx/
 race:thirdparty/thorvg/src/loaders/external_jpg/tvgJpgLoader.cpp

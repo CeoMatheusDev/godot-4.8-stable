@@ -143,7 +143,7 @@ SweepHitInfo sweep_geometry(physx::PxScene *p_scene, const physx::PxGeometry *p_
 	}
 	const Vector3 unit_dir = p_motion / motion_length;
 	const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_filter.collision_mask);
-	const physx::PxGeometryQueryFlags query_flags;
+	const physx::PxGeometryQueryFlags query_flags(physx::PxGeometryQueryFlag::eDEFAULT);
 
 	if (geometry_supports_sweep(p_geometry)) {
 		physx::PxSweepBuffer sweep_buffer;
@@ -166,7 +166,7 @@ SweepHitInfo sweep_geometry(physx::PxScene *p_scene, const physx::PxGeometry *p_
 		const Transform3D pose = p_pose.translated(p_motion * p_fraction);
 		physx::PxOverlapHit hits[16];
 		physx::PxOverlapBuffer buffer(hits, 16);
-		p_scene->overlap(*p_geometry, to_px(pose), buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags());
+		p_scene->overlap(*p_geometry, to_px(pose), buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 		if (buffer.nbTouches > 0 && r_first_hit != nullptr) {
 			*r_first_hit = buffer.touches[0];
 		}
@@ -245,7 +245,7 @@ bool PhysXDirectSpaceState3D::intersect_ray(const PS3DT::RayParameters &p_parame
 		hit_flags |= physx::PxHitFlag::eMESH_BOTH_SIDES;
 	}
 	const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_parameters.collision_mask);
-	const physx::PxGeometryQueryFlags query_flags;
+	const physx::PxGeometryQueryFlags query_flags(physx::PxGeometryQueryFlag::eDEFAULT);
 
 	// Retry while excluding hits that contain the ray origin when they must be ignored.
 	for (int attempt = 0; attempt < 8; attempt++) {
@@ -313,7 +313,7 @@ int PhysXDirectSpaceState3D::intersect_point(const PS3DT::PointParameters &p_par
 	hits.resize(p_result_max);
 	physx::PxOverlapBuffer overlap_buffer(hits.ptr(), (physx::PxU32)p_result_max);
 	const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_parameters.collision_mask);
-	space->scene->overlap(sphere_geometry, physx::PxTransform(to_px(p_parameters.position)), overlap_buffer, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags());
+	space->scene->overlap(sphere_geometry, physx::PxTransform(to_px(p_parameters.position)), overlap_buffer, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 
 	int count = 0;
 	HashSet<uint64_t> seen;
@@ -391,7 +391,7 @@ int PhysXDirectSpaceState3D::intersect_shape(const PS3DT::ShapeParameters &p_par
 	hits.resize(p_result_max);
 	physx::PxOverlapBuffer overlap_buffer(hits.ptr(), (physx::PxU32)p_result_max);
 	const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_parameters.collision_mask);
-	space->scene->overlap(*geometry, to_px(pose), overlap_buffer, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags());
+	space->scene->overlap(*geometry, to_px(pose), overlap_buffer, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 
 	int count = 0;
 	HashSet<uint64_t> seen;
@@ -565,7 +565,7 @@ bool PhysXDirectSpaceState3D::collide_shape(const PS3DT::ShapeParameters &p_para
 	}
 
 	PhysXOverlapCollector collector;
-	space->scene->overlap(*query_geometry, to_px(pose), collector, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags());
+	space->scene->overlap(*query_geometry, to_px(pose), collector, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 
 	const physx::PxTransform query_transform = to_px(pose);
 	int pair_count = 0;
@@ -674,7 +674,7 @@ bool PhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_paramete
 	physx::PxOverlapHit hits[16];
 	physx::PxOverlapBuffer overlap_buffer(hits, 16);
 	const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_parameters.collision_mask);
-	space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags());
+	space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 	if (overlap_buffer.nbTouches == 0) {
 		return false;
 	}
@@ -819,7 +819,7 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 			physx::PxOverlapHit hits[16];
 			physx::PxOverlapBuffer overlap_buffer(hits, 16);
 			const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(body->collision_mask);
-			body->space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags());
+			body->space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 			for (physx::PxU32 h = 0; h < overlap_buffer.nbTouches; h++) {
 				const physx::PxOverlapHit &hit = overlap_buffer.touches[h];
 				if (hit.actor == nullptr || hit.shape == nullptr) {
@@ -904,7 +904,7 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 			const Vector3 ray_dir = ray_transform.basis.orthonormalized().xform(Vector3(0, 0, 1));
 			physx::PxRaycastBuffer mutable_buffer;
 			const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(body->collision_mask);
-			const bool found = body->space->scene->raycast(to_px(ray_transform.origin), to_px(ray_dir.normalized()), (physx::PxReal)ray_length, mutable_buffer, physx::PxHitFlag::eDEFAULT, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags());
+			const bool found = body->space->scene->raycast(to_px(ray_transform.origin), to_px(ray_dir.normalized()), (physx::PxReal)ray_length, mutable_buffer, physx::PxHitFlag::eDEFAULT, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 			if (found && mutable_buffer.hasBlock) {
 				separation_hit = true;
 				separation_sweep.hit = true;
@@ -956,7 +956,7 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 		physx::PxOverlapHit hits[32];
 		physx::PxOverlapBuffer overlap_buffer(hits, 32);
 		const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(body->collision_mask);
-		body->space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags());
+		body->space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 		for (physx::PxU32 h = 0; h < overlap_buffer.nbTouches; h++) {
 			const physx::PxOverlapHit &hit = overlap_buffer.touches[h];
 			if (hit.actor == nullptr || hit.shape == nullptr) {

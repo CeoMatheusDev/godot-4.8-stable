@@ -3552,7 +3552,7 @@ HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> PhysXPhysicsServer3D::compute_
 		physx::PxOverlapHit hits[64];
 		physx::PxOverlapBuffer overlap_buffer(hits, 64);
 		const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_area->collision_mask);
-		p_area->space->scene->overlap(*shape->geometry, to_px(world_transform), overlap_buffer, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags());
+		p_area->space->scene->overlap(*shape->geometry, to_px(world_transform), overlap_buffer, filter_data, &filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 		for (physx::PxU32 h = 0; h < overlap_buffer.nbTouches; h++) {
 			const physx::PxOverlapHit &hit = overlap_buffer.touches[h];
 			if (hit.actor == nullptr || hit.shape == nullptr) {

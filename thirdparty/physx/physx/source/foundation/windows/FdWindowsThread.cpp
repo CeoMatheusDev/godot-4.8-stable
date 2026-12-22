@@ -299,6 +299,7 @@ void PxThreadImpl::setName(const char* name)
 
 	if (getThread(this)->state == ThreadImpl::Started)
 	{
+#if defined(_MSC_VER)
 		THREADNAME_INFO info;
 		info.dwType = 0x1000;
 		info.szName = name;
@@ -315,6 +316,9 @@ void PxThreadImpl::setName(const char* name)
 		{
 			// this runs if not attached to a debugger (thus not really naming the thread)
 		}
+#endif
+		// MinGW-w64 GCC does not support MSVC's SEH __try/__except syntax, so the
+		// debugger-only thread name is simply not set there.
 	}
 }
 

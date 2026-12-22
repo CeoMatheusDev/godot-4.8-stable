@@ -540,18 +540,32 @@ env_thirdparty = env_physx.Clone()
 env_thirdparty.disable_warnings()
 env_thirdparty.Prepend(CPPPATH=physx_include_dirs)
 if env.msvc:
-    env_thirdparty.Append(CXXFLAGS=["/GR-"])
+    # UBSan's vptr checks require RTTI, so don't disable it there.
+    if not env.get("use_ubsan"):
+        env_thirdparty.Append(CXXFLAGS=["/GR-"])
 else:
-    env_thirdparty.Append(
-        CXXFLAGS=[
-            "-std=c++14",
-            "-fno-rtti",
-            "-fno-exceptions",
-            "-fvisibility=hidden",
-            "-ffunction-sections",
-            "-fdata-sections",
-        ]
+    thirdparty_cxxflags = [
+        "-std=c++14",
+        "-fno-exceptions",
+        "-fvisibility=hidden",
+        "-ffunction-sections",
+        "-fdata-sections",
+    ]
+    # UBSan's vptr checks require RTTI, so don't disable it in sanitizer builds.
+    if not env.get("use_ubsan"):
+        thirdparty_cxxflags.append("-fno-rtti")
+    env_thirdparty.Append(CXXFLAGS=thirdparty_cxxflags)
+
+if (
+    env.dev_build
+    and not env.msvc
+    and (
+        env.get("use_asan") or env.get("use_ubsan") or env.get("use_tsan") or env.get("use_lsan") or env.get("use_msan")
     )
+):
+    # PhysX is large, and -O0 with sanitizer instrumentation is enough to push the
+    # final binary past the 2 GiB range of PC-relative relocations (seen with mold).
+    env_thirdparty["OPTIMIZELEVEL"] = "-O2"
 
 thirdparty_obj = []
 env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
