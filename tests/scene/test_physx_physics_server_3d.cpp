@@ -446,6 +446,118 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shape collide reports every overl
 	server->free_rid(box_shape);
 }
 
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Convex polygon that fails to cook is disabled instead of using its bounds") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+
+	// Every vertex is the same point, so PhysX cannot cook a hull with volume. Its axis-aligned
+	// bounds are a single point at the origin, which a bounds fallback would collide with.
+	PackedVector3Array degenerate_points;
+	for (int i = 0; i < 8; i++) {
+		degenerate_points.push_back(Vector3());
+	}
+	RID degenerate_shape = server->convex_polygon_shape_create();
+	server->shape_set_data(degenerate_shape, degenerate_points);
+
+	// A valid tetrahedron in the same space, so the query is known to work.
+	PackedVector3Array tetrahedron_points;
+	tetrahedron_points.push_back(Vector3(0, 0, 0));
+	tetrahedron_points.push_back(Vector3(1, 0, 0));
+	tetrahedron_points.push_back(Vector3(0, 1, 0));
+	tetrahedron_points.push_back(Vector3(0, 0, 1));
+	RID tetrahedron_shape = server->convex_polygon_shape_create();
+	server->shape_set_data(tetrahedron_shape, tetrahedron_points);
+
+	RID degenerate_body = server->body_create();
+	server->body_set_mode(degenerate_body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(degenerate_body, space);
+	server->body_add_shape(degenerate_body, degenerate_shape);
+
+	RID tetrahedron_body = server->body_create();
+	server->body_set_mode(tetrahedron_body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(tetrahedron_body, space);
+	server->body_set_state(tetrahedron_body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(10, 0, 0)));
+	server->body_add_shape(tetrahedron_body, tetrahedron_shape);
+
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.1);
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	Vector<Vector3> results;
+	results.resize(8);
+	int count = 0;
+
+	// The failed cook is reported once, when the geometry is built, so expect that error here.
+	ERR_PRINT_OFF;
+	PS3DT::ShapeParameters parameters;
+	parameters.shape_rid = sphere_shape;
+	parameters.transform = Transform3D(Basis(), Vector3(0, 0, 0));
+	CHECK_FALSE(state->collide_shape(parameters, results.ptrw(), 4, count));
+	CHECK(count == 0);
+	ERR_PRINT_ON;
+
+	// The valid hull still collides where it is placed.
+	parameters.transform = Transform3D(Basis(), Vector3(10.2, 0.2, 0.2));
+	CHECK(state->collide_shape(parameters, results.ptrw(), 4, count));
+	CHECK(count > 0);
+
+	server->free_rid(tetrahedron_body);
+	server->free_rid(degenerate_body);
+	server->free_rid(sphere_shape);
+	server->free_rid(tetrahedron_shape);
+	server->free_rid(degenerate_shape);
+	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Space solver iterations and contact offsets apply to bodies that already exist") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+
+	RID static_body = server->body_create();
+	server->body_set_mode(static_body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(static_body, space);
+
+	RID dynamic_body = server->body_create();
+	server->body_set_mode(dynamic_body, PS3DE::BODY_MODE_RIGID);
+	server->body_set_space(dynamic_body, space);
+	server->body_set_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 10, 0)));
+
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+	server->body_add_shape(static_body, box_shape, Transform3D());
+	server->body_add_shape(dynamic_body, box_shape, Transform3D());
+
+	// Change the parameters after the shapes and actors exist, which takes the update path
+	// rather than the creation path.
+	server->space_set_param(space, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, 4);
+	server->space_set_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION, 0.2);
+	server->space_set_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION, 0.005);
+
+	CHECK(server->space_get_param(space, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS) == 4);
+	CHECK(server->space_get_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION) == doctest::Approx(real_t(0.2)));
+	CHECK(server->space_get_param(space, PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION) == doctest::Approx(real_t(0.005)));
+
+	// The body still simulates with the new settings.
+	step_and_flush(server);
+	step_and_flush(server);
+	Transform3D transform = server->body_get_state(dynamic_body, PS3DE::BODY_STATE_TRANSFORM);
+	CHECK(transform.origin.y < 10.0);
+
+	server->free_rid(box_shape);
+	server->free_rid(dynamic_body);
+	server->free_rid(static_body);
+	server->free_rid(space);
+}
+
 } // namespace TestPhysxPhysicsServer3D
 
 #endif // PHYSICS_3D_DISABLED

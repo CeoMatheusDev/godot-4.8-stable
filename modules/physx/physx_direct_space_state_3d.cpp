@@ -578,15 +578,38 @@ bool PhysXDirectSpaceState3D::collide_shape(const PS3DT::ShapeParameters &p_para
 		}
 		const physx::PxTransform other_transform = hit.actor->getGlobalPose() * hit.shape->getLocalPose();
 
-		// Approximate the closest pair of surface points by alternating projections between the
-		// two shapes, starting from the other shape's origin.
+		const physx::PxGeometry &other_geometry = hit.shape->getGeometry();
 		physx::PxVec3 own_point = query_transform.p;
 		physx::PxVec3 other_point = other_transform.p;
-		physx::PxVec3 probe = other_transform.p;
-		for (int iteration = 0; iteration < 4; iteration++) {
+
+		// computePenetration returns a direction and depth such that moving the query shape by
+		// direction * depth separates it from the other shape. The other shape therefore lies on
+		// the -direction side of the query shape.
+		physx::PxVec3 direction(0.0f);
+		physx::PxF32 depth = 0.0f;
+		if (physx::PxGeometryQuery::computePenetration(direction, depth, *query_geometry, query_transform, other_geometry, other_transform)) {
+			// Probe from far outside the query shape on the -direction side. The closest point of the
+			// query shape to that probe lies on the surface facing the other shape, even when the
+			// other shape's origin is inside the query shape.
+			physx::PxBounds3 query_bounds;
+			physx::PxBounds3 other_bounds;
+			physx::PxGeometryQuery::computeGeomBounds(query_bounds, *query_geometry, query_transform);
+			physx::PxGeometryQuery::computeGeomBounds(other_bounds, other_geometry, other_transform);
+			const physx::PxF32 probe_distance = query_bounds.getDimensions().magnitude() + other_bounds.getDimensions().magnitude() + 1.0f;
+			const physx::PxVec3 probe = other_transform.p - direction * probe_distance;
 			physx::PxGeometryQuery::pointDistance(probe, *query_geometry, query_transform, &own_point);
-			physx::PxGeometryQuery::pointDistance(own_point, hit.shape->getGeometry(), other_transform, &other_point);
-			probe = other_point;
+			// Each pair is ordered so that the second point minus the first points from the query
+			// shape toward the other shape. Here that vector is -direction * depth.
+			other_point = own_point - direction * depth;
+		} else {
+			// Shapes that overlap in the query but for which no penetration vector is available
+			// (for example, exactly touching shapes) fall back to alternating closest-point projections.
+			physx::PxVec3 probe = other_transform.p;
+			for (int iteration = 0; iteration < 4; iteration++) {
+				physx::PxGeometryQuery::pointDistance(probe, *query_geometry, query_transform, &own_point);
+				physx::PxGeometryQuery::pointDistance(own_point, other_geometry, other_transform, &other_point);
+				probe = other_point;
+			}
 		}
 
 		if (r_result_count + 1 < p_result_max * 2) {
