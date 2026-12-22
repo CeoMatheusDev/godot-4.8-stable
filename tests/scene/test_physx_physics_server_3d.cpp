@@ -454,13 +454,14 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Convex polygon that fails to cook
 	RID space = server->space_create();
 	server->space_set_active(space, true);
 
-	// Every vertex is the same point, so PhysX cannot cook a hull with volume. Its axis-aligned
-	// bounds are a single point at the origin, which a bounds fallback would collide with.
+	// Two vertices cannot enclose a volume, so PhysX refuses to cook them even with tolerant
+	// settings. A bounds fallback would span the segment from the origin to (1, 0, 0), which
+	// the sphere at the origin would collide with.
 	PackedVector3Array degenerate_points;
-	for (int i = 0; i < 8; i++) {
-		degenerate_points.push_back(Vector3());
-	}
+	degenerate_points.push_back(Vector3(0, 0, 0));
+	degenerate_points.push_back(Vector3(1, 0, 0));
 	RID degenerate_shape = server->convex_polygon_shape_create();
+	ERR_PRINT_OFF;
 	server->shape_set_data(degenerate_shape, degenerate_points);
 
 	// A valid tetrahedron in the same space, so the query is known to work.
@@ -476,6 +477,7 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Convex polygon that fails to cook
 	server->body_set_mode(degenerate_body, PS3DE::BODY_MODE_STATIC);
 	server->body_set_space(degenerate_body, space);
 	server->body_add_shape(degenerate_body, degenerate_shape);
+	ERR_PRINT_ON;
 
 	RID tetrahedron_body = server->body_create();
 	server->body_set_mode(tetrahedron_body, PS3DE::BODY_MODE_STATIC);
@@ -492,7 +494,7 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Convex polygon that fails to cook
 	results.resize(8);
 	int count = 0;
 
-	// The failed cook is reported once, when the geometry is built, so expect that error here.
+	// The failed cook is reported when the geometry is built, so the error is expected here.
 	ERR_PRINT_OFF;
 	PS3DT::ShapeParameters parameters;
 	parameters.shape_rid = sphere_shape;
