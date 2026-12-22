@@ -551,8 +551,8 @@ else:
         "-ffunction-sections",
         "-fdata-sections",
     ]
-    # UBSan's vptr checks require RTTI, so don't disable it in sanitizer builds.
-    if not env.get("use_ubsan"):
+    # UBSan's vptr checks require RTTI, and PhysX uses typeid() in its Windows PVD helper.
+    if not env.get("use_ubsan") and env["platform"] != "windows":
         thirdparty_cxxflags.append("-fno-rtti")
     env_thirdparty.Append(CXXFLAGS=thirdparty_cxxflags)
 
