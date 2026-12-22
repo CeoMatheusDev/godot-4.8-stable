@@ -598,9 +598,9 @@ bool PhysXDirectSpaceState3D::collide_shape(const PS3DT::ShapeParameters &p_para
 			const physx::PxF32 probe_distance = query_bounds.getDimensions().magnitude() + other_bounds.getDimensions().magnitude() + 1.0f;
 			const physx::PxVec3 probe = other_transform.p - direction * probe_distance;
 			physx::PxGeometryQuery::pointDistance(probe, *query_geometry, query_transform, &own_point);
-			// Each pair is ordered so that the second point minus the first points from the query
-			// shape toward the other shape. Here that vector is -direction * depth.
-			other_point = own_point - direction * depth;
+			// The first point is the deepest point of the query shape. Moving it by direction * depth
+			// carries it onto the surface of the other shape.
+			other_point = own_point + direction * depth;
 		} else {
 			// Shapes that overlap in the query but for which no penetration vector is available
 			// (for example, exactly touching shapes) fall back to alternating closest-point projections.
