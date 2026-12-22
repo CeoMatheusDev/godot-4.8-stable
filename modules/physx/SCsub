@@ -555,6 +555,11 @@ else:
     if not env.get("use_ubsan") and env["platform"] != "windows":
         thirdparty_cxxflags.append("-fno-rtti")
     env_thirdparty.Append(CXXFLAGS=thirdparty_cxxflags)
+    if env.get("use_ubsan"):
+        # PhysX derives member offsets by casting fake addresses (e.g. 0x100)
+        # to polymorphic classes during static initialization. UBSan's vptr
+        # checks dereference those fake objects and crash before main().
+        env_thirdparty.Append(CCFLAGS=["-fno-sanitize=vptr"])
 
 if (
     env.dev_build
