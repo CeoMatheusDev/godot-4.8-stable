@@ -26,11 +26,10 @@ void initialize_physx_module(ModuleInitializationLevel p_level) {
 		return;
 	}
 
-	physx_initialize();
+	ERR_FAIL_COND_MSG(!physx_initialize(), "Failed to initialize PhysX. 3D physics will not be available.");
 	PhysicsServer3DManager::get_singleton()->register_server(PhysicsServer3DManager::PHYSX_PHYSICS_NAME, callable_mp_static(&create_physx_physics_server));
-	// PhysX is the default engine: a priority above GodotPhysics3D's (0) makes
-	// projects set to "DEFAULT" (and projects saved with a now-removed engine
-	// name, which no longer resolves) fall back to PhysX.
+	// PhysX is the default engine. Projects set to "DEFAULT", and projects saved with the name of an
+	// engine that no longer exists, use it.
 	PhysicsServer3DManager::get_singleton()->set_default_server(PhysicsServer3DManager::PHYSX_PHYSICS_NAME, 1);
 	PhysXProjectSettings::register_settings();
 }

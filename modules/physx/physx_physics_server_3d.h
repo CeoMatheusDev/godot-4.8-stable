@@ -74,7 +74,8 @@ struct PhysXShape3D {
 	physx::PxConvexMesh *proxy_mesh = nullptr;
 	physx::PxTriangleMesh *triangle_mesh = nullptr;
 	physx::PxHeightField *heightfield = nullptr;
-	real_t heightfield_offset_y = 0.0;
+	// Offset of the PhysX heightfield origin (a corner) from the shape origin (the center).
+	Vector3 heightfield_offset;
 
 	HashSet<PhysXBody3D *> users_bodies;
 	HashSet<PhysXArea3D *> users_areas;
@@ -117,12 +118,13 @@ struct PhysXContact3D {
 	Vector3 impulse;
 	Vector3 local_velocity;
 	Vector3 collider_velocity;
+	real_t depth = 0.0;
 };
 
 struct PhysXBody3D {
 	RID rid;
 	PhysXSpace3D *space = nullptr;
-	PS3DE::BodyMode mode = PS3DE::BODY_MODE_STATIC;
+	PS3DE::BodyMode mode = PS3DE::BODY_MODE_RIGID;
 	physx::PxRigidActor *actor = nullptr;
 	physx::PxMaterial *material = nullptr;
 	Vector<PhysXShapeAttachment> shapes;
@@ -131,24 +133,33 @@ struct PhysXBody3D {
 	// Absolute scale of the owner transform. PhysX poses are rigid, so this scale is applied to the geometry.
 	Vector3 world_scale = Vector3(1, 1, 1);
 	Transform3D prev_transform;
+	// A kinematic transform that was not simulated yet.
 	bool transform_dirty = false;
+	// The pending kinematic transform was already applied to the actor for the sake of queries.
+	bool transform_committed = false;
+	// For static and kinematic bodies these are the constant velocities, which push other bodies
+	// without moving the body itself.
 	Vector3 linear_velocity;
 	Vector3 angular_velocity;
-	Vector3 kinematic_velocity;
+	// Velocities a kinematic body gets from its motion.
+	Vector3 kinematic_linear_velocity;
+	Vector3 kinematic_angular_velocity;
 	bool sleeping = false;
 	bool can_sleep = true;
 
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
-	real_t collision_priority = 0.0;
+	real_t collision_priority = 1.0;
 	uint32_t user_flags = 0;
 	bool ray_pickable = true;
 
 	real_t bounce = 0.0;
 	real_t friction = 1.0;
 	real_t mass = 1.0;
-	real_t inertia = 0.0;
+	// Components that are not positive are computed from the shapes.
+	Vector3 inertia;
 	Vector3 center_of_mass;
+	bool custom_center_of_mass = false;
 	real_t gravity_scale = 1.0;
 	int linear_damp_mode = 0;
 	int angular_damp_mode = 0;
@@ -158,6 +169,10 @@ struct PhysXBody3D {
 	real_t total_linear_damp = 0.0;
 	real_t total_angular_damp = 0.0;
 	bool total_environment_valid = false;
+	// Last step in which the body was simulated, and whether its state still has to be synchronized.
+	uint64_t active_step = 0;
+	uint64_t contacts_step = 0;
+	bool sync_queued = false;
 
 	bool continuous_cd = false;
 	uint32_t axis_locks = 0;
@@ -176,6 +191,9 @@ struct PhysXBody3D {
 	HashSet<RID> collision_exceptions;
 	Vector<PhysXContact3D> contacts;
 	PhysXDirectBodyState3D *direct_state = nullptr;
+
+	bool is_dynamic() const { return mode == PS3DE::BODY_MODE_RIGID || mode == PS3DE::BODY_MODE_RIGID_LINEAR; }
+	bool has_surface_velocity() const { return !is_dynamic() && (linear_velocity != Vector3() || angular_velocity != Vector3()); }
 };
 
 struct PhysXAreaEvent {
@@ -253,6 +271,14 @@ struct PhysXSpace3D {
 	int debug_max_contacts = 0;
 	Vector<Vector3> debug_contacts;
 	int contact_pairs_last_step = 0;
+	// Kinematic bodies with a transform that the scene does not know about yet.
+	HashSet<PhysXBody3D *> pending_kinematics;
+	// Kinematic bodies that were moved by the last step.
+	HashSet<PhysXBody3D *> moving_kinematics;
+	uint64_t step_count = 0;
+	// Bodies simulated by the last step, and bodies whose state callbacks have to be called.
+	LocalVector<RID> active_bodies;
+	LocalVector<RID> sync_bodies;
 };
 
 struct PhysXJoint3D {
@@ -261,7 +287,7 @@ struct PhysXJoint3D {
 	RID body_a;
 	RID body_b;
 	int solver_priority = 1;
-	bool disable_collisions = false;
+	bool disable_collisions = true;
 	HashMap<int, real_t> params;
 	HashMap<int, bool> flags;
 	Vector3 local_a;
@@ -269,6 +295,7 @@ struct PhysXJoint3D {
 	Transform3D local_frame_a;
 	Transform3D local_frame_b;
 	Quaternion angular_target_rotation;
+	bool has_angular_target_rotation = false;
 	bool dirty = true;
 	physx::PxJoint *px_joint = nullptr;
 };
@@ -296,7 +323,6 @@ struct PhysXSoftBody3D {
 struct PhysXContactEvent {
 	PhysXBody3D *body = nullptr;
 	PhysXContact3D contact;
-	bool first_contact_in_pair = false;
 };
 
 class PhysXSimulationEventCallback final : public physx::PxSimulationEventCallback {
@@ -320,6 +346,13 @@ public:
 	bool statusChange(physx::PxU64 &p_pair_id, physx::PxPairFlags &p_pair_flags, physx::PxFilterFlags &p_filter_flags) override { return false; }
 };
 
+// Applies the contact behavior PhysX cannot express with materials and pair flags alone.
+class PhysXContactModifyCallback final : public physx::PxContactModifyCallback, public physx::PxCCDContactModifyCallback {
+public:
+	void onContactModify(physx::PxContactModifyPair *const p_pairs, physx::PxU32 p_count) override;
+	void onCCDContactModify(physx::PxContactModifyPair *const p_pairs, physx::PxU32 p_count) override { onContactModify(p_pairs, p_count); }
+};
+
 struct PhysXQueryFilterCallback final : public physx::PxQueryFilterCallback {
 	PhysXPhysicsServer3D *server = nullptr;
 	HashSet<physx::PxActor *> exclude_actors;
@@ -328,6 +361,8 @@ struct PhysXQueryFilterCallback final : public physx::PxQueryFilterCallback {
 	bool collide_with_areas = false;
 	bool pick_ray = false;
 	bool overlap_mode = false;
+	// Skips solid shapes that contain the origin of a ray.
+	bool ignore_initial_overlaps = false;
 
 	physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData &p_filter_data, const physx::PxShape *p_shape, const physx::PxRigidActor *p_actor, physx::PxHitFlags &p_query_flags) override;
 	physx::PxQueryHitType::Enum postFilter(const physx::PxFilterData &p_filter_data, const physx::PxQueryHit &p_hit, const physx::PxShape *p_shape, const physx::PxRigidActor *p_actor) override;
@@ -363,8 +398,11 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	physx::PxDefaultCpuDispatcher *dispatcher = nullptr;
 	PhysXSimulationEventCallback *event_callback = nullptr;
 	PhysXSimulationFilterCallback *filter_callback = nullptr;
-	Mutex contact_events_mutex;
-	Vector<PhysXContactEvent> contact_events;
+	PhysXContactModifyCallback *contact_modify_callback = nullptr;
+	// Triggers never create contacts, so all of them share one material.
+	physx::PxMaterial *trigger_material = nullptr;
+	// Contacts reported by the space that is being stepped.
+	LocalVector<PhysXContactEvent> contact_events;
 
 public:
 	// Helpers shared with the direct-state implementations.
@@ -372,6 +410,7 @@ public:
 	PhysXArea3D *get_area(RID p_rid) const { return area_owner.get_or_null(p_rid); }
 	PhysXSpace3D *get_space(RID p_rid) const { return space_owner.get_or_null(p_rid); }
 	PhysXShape3D *get_shape(RID p_rid) const { return shape_owner.get_or_null(p_rid); }
+	bool is_stepping() const { return stepping; }
 	RID resolve_area_rid(RID p_rid) const;
 	Transform3D get_body_transform(PhysXBody3D *p_body) const;
 	Vector3 get_body_linear_velocity(PhysXBody3D *p_body) const;
@@ -379,7 +418,7 @@ public:
 	Vector3 get_body_velocity_at_point(PhysXBody3D *p_body, const Vector3 &p_global_point) const;
 	int find_body_shape_index(PhysXBody3D *p_body, physx::PxShape *p_px_shape) const;
 	int find_area_shape_index(PhysXArea3D *p_area, physx::PxShape *p_px_shape) const;
-	Transform3D shape_world_transform(PhysXShape3D *p_shape, const Transform3D &p_owner_transform, const Transform3D &p_attachment_transform) const;
+	Vector3 get_body_center_of_mass_offset(const PhysXBody3D *p_body) const;
 	bool build_shape_geometry(PhysXShape3D *p_shape);
 	void release_shape_meshes(PhysXShape3D *p_shape);
 	physx::PxShape *create_px_shape(PhysXShape3D *p_shape, physx::PxMaterial *p_material, bool p_trigger, const Vector3 &p_scale = Vector3(1, 1, 1));
@@ -394,15 +433,20 @@ public:
 	void remove_area_actor(PhysXArea3D *p_area);
 	void apply_body_material(PhysXBody3D *p_body);
 	void apply_body_filter_data(PhysXBody3D *p_body);
+	void apply_body_sleep_threshold(PhysXBody3D *p_body);
+	void reset_body_filtering(PhysXBody3D *p_body);
 	void apply_area_filter_data(PhysXArea3D *p_area);
 	void reset_body_mass_properties(PhysXBody3D *p_body);
 	void refresh_dirty_shapes();
 	void ensure_space_scene(PhysXSpace3D *p_space);
 	void update_space_gravity(PhysXSpace3D *p_space);
 	Vector3 get_space_gravity(PhysXSpace3D *p_space) const;
+	Vector3 get_area_gravity(const PhysXArea3D *p_area, const Vector3 &p_position) const;
 	void invalidate_space_environment(PhysXSpace3D *p_space);
 	void commit_pending_transforms(PhysXSpace3D *p_space);
 	void call_body_queries(PhysXBody3D *p_body);
+	void step_kinematic_body(PhysXBody3D *p_body, real_t p_step);
+	void collect_active_bodies(PhysXSpace3D *p_space);
 	void step_space(PhysXSpace3D *p_space, real_t p_step);
 	void rebuild_joint(PhysXJoint3D *p_joint);
 	void release_joint(PhysXJoint3D *p_joint);
