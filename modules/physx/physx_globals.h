@@ -93,6 +93,12 @@ _FORCE_INLINE_ Basis physx_capsule_fix_basis() {
 	return Basis(Vector3(0, 1, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1));
 }
 
+// Per-axis magnitude of a basis scale. Godot's get_scale() can be negative for mirrored bases.
+_FORCE_INLINE_ Vector3 physx_abs_scale(const Basis &p_basis) {
+	const Vector3 s = p_basis.get_scale();
+	return Vector3(Math::abs(s.x), Math::abs(s.y), Math::abs(s.z));
+}
+
 bool physx_initialize();
 void physx_deinitialize();
 

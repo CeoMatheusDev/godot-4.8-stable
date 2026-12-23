@@ -70,6 +70,8 @@ struct PhysXShape3D {
 	physx::PxGeometry *geometry = nullptr;
 
 	physx::PxConvexMesh *convex_mesh = nullptr;
+	// Unit-scale hull approximating a sphere or capsule, used under non-uniform scale.
+	physx::PxConvexMesh *proxy_mesh = nullptr;
 	physx::PxTriangleMesh *triangle_mesh = nullptr;
 	physx::PxHeightField *heightfield = nullptr;
 	real_t heightfield_offset_y = 0.0;
@@ -78,6 +80,9 @@ struct PhysXShape3D {
 	HashSet<PhysXArea3D *> users_areas;
 
 	~PhysXShape3D() {
+		if (proxy_mesh != nullptr) {
+			proxy_mesh->release();
+		}
 		if (convex_mesh != nullptr) {
 			convex_mesh->release();
 		}
@@ -97,6 +102,10 @@ struct PhysXShapeAttachment {
 	physx::PxShape *px_shape = nullptr;
 	uint64_t geometry_generation = 0;
 };
+
+// Geometry for `p_shape` at a world scale. Returns the shape's own geometry when the scale is identity.
+// Otherwise the scaled geometry is stored in `r_holder` and returned. Returns nullptr when unavailable.
+const physx::PxGeometry *physx_scaled_geometry(PhysXShape3D *p_shape, const Vector3 &p_scale, physx::PxGeometryHolder &r_holder);
 
 struct PhysXContact3D {
 	RID collider_rid;
@@ -119,6 +128,8 @@ struct PhysXBody3D {
 	Vector<PhysXShapeAttachment> shapes;
 
 	Transform3D transform;
+	// Absolute scale of the owner transform. PhysX poses are rigid, so this scale is applied to the geometry.
+	Vector3 world_scale = Vector3(1, 1, 1);
 	Transform3D prev_transform;
 	bool transform_dirty = false;
 	Vector3 linear_velocity;
@@ -206,6 +217,8 @@ struct PhysXArea3D {
 	Vector<PhysXShapeAttachment> shapes;
 
 	Transform3D transform;
+	// Absolute scale of the area transform, applied to the geometry like bodies.
+	Vector3 world_scale = Vector3(1, 1, 1);
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
 	bool monitorable = true;
@@ -276,7 +289,7 @@ struct PhysXSoftBody3D {
 	real_t pressure_coefficient = 0.0;
 	real_t damping_coefficient = 0.0;
 	real_t drag_coefficient = 0.0;
-	int simulation_precision = 0;
+	int simulation_precision = 1;
 	// TODO(physx): SoftBody3D simulation via PhysX deformables is a loose end.
 };
 
@@ -369,7 +382,7 @@ public:
 	Transform3D shape_world_transform(PhysXShape3D *p_shape, const Transform3D &p_owner_transform, const Transform3D &p_attachment_transform) const;
 	bool build_shape_geometry(PhysXShape3D *p_shape);
 	void release_shape_meshes(PhysXShape3D *p_shape);
-	physx::PxShape *create_px_shape(PhysXShape3D *p_shape, physx::PxMaterial *p_material, bool p_trigger);
+	physx::PxShape *create_px_shape(PhysXShape3D *p_shape, physx::PxMaterial *p_material, bool p_trigger, const Vector3 &p_scale = Vector3(1, 1, 1));
 	Transform3D attachment_local_transform(PhysXShape3D *p_shape, const Transform3D &p_attachment_transform) const;
 	void attach_shape_to_actor(PhysXBody3D *p_body, int p_index);
 	void attach_shape_to_actor(PhysXArea3D *p_area, int p_index);

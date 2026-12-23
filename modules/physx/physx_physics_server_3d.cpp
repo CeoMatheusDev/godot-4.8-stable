@@ -251,7 +251,10 @@ Transform3D PhysXPhysicsServer3D::get_body_transform(PhysXBody3D *p_body) const 
 		if (p_body->mode == PS3DE::BODY_MODE_KINEMATIC && p_body->transform_dirty) {
 			return p_body->transform;
 		}
-		return to_godot(p_body->actor->getGlobalPose());
+		Transform3D pose = to_godot(p_body->actor->getGlobalPose());
+		// PhysX poses are rigid; restore the owner scale so the node keeps its scale.
+		pose.basis = pose.basis * Basis::from_scale(p_body->world_scale);
+		return pose;
 	}
 	return p_body->transform;
 }
@@ -321,7 +324,8 @@ Transform3D PhysXPhysicsServer3D::attachment_local_transform(PhysXShape3D *p_sha
 			result = p_attachment_transform * to_godot(physx::PxTransformFromPlaneEquation(px_plane));
 		} break;
 		case PS3DE::SHAPE_HEIGHTMAP: {
-			result.origin.y += p_shape->heightfield_offset_y;
+			// The offset lives in shape space, so it follows the shape's own vertical scale.
+			result.origin.y += p_shape->heightfield_offset_y * Math::abs(p_attachment_transform.basis.get_scale().y);
 		} break;
 		default: {
 		} break;
@@ -334,6 +338,10 @@ Transform3D PhysXPhysicsServer3D::shape_world_transform(PhysXShape3D *p_shape, c
 }
 
 void PhysXPhysicsServer3D::release_shape_meshes(PhysXShape3D *p_shape) {
+	if (p_shape->proxy_mesh != nullptr) {
+		p_shape->proxy_mesh->release();
+		p_shape->proxy_mesh = nullptr;
+	}
 	if (p_shape->convex_mesh != nullptr) {
 		p_shape->convex_mesh->release();
 		p_shape->convex_mesh = nullptr;
@@ -436,6 +444,102 @@ static void physx_apply_contact_offsets(physx::PxShape *p_shape, const PhysXSpac
 static void physx_apply_solver_iterations(physx::PxRigidDynamic *p_actor, const PhysXSpace3D *p_space) {
 	const int iterations = CLAMP((int)map_get_or(p_space->params, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, real_t(16)), 1, 255);
 	p_actor->setSolverIterationCounts((physx::PxU32)iterations);
+}
+
+// Unit-scale convex hull approximating a sphere or capsule. PhysX has no non-uniform sphere or
+// capsule, so a non-uniform scale is applied to this hull through PxMeshScale. Capsule points use
+// PhysX's capsule frame (axis along X), which the capsule pose fix maps to Godot's Y axis.
+static physx::PxConvexMesh *physx_build_proxy_mesh(PhysXShape3D *p_shape) {
+	constexpr int rings = 8;
+	constexpr int segments = 12;
+	LocalVector<physx::PxVec3> points;
+	if (p_shape->type == PS3DE::SHAPE_SPHERE) {
+		const real_t radius = p_shape->sphere_geometry.radius;
+		for (int i = 0; i <= rings; i++) {
+			const real_t theta = (real_t)i * Math::PI / (real_t)rings;
+			for (int j = 0; j < segments; j++) {
+				const real_t phi = (real_t)j * Math::TAU / (real_t)segments;
+				points.push_back(physx::PxVec3((physx::PxReal)(cos(theta) * radius), (physx::PxReal)(sin(theta) * cos(phi) * radius), (physx::PxReal)(sin(theta) * sin(phi) * radius)));
+			}
+		}
+	} else if (p_shape->type == PS3DE::SHAPE_CAPSULE) {
+		const real_t radius = p_shape->capsule_geometry.radius;
+		const real_t half_height = p_shape->capsule_geometry.halfHeight;
+		for (int side = -1; side <= 1; side += 2) {
+			const real_t center = (real_t)side * half_height;
+			for (int i = 0; i <= rings; i++) {
+				const real_t theta = (real_t)i * Math::PI / (real_t)rings;
+				for (int j = 0; j < segments; j++) {
+					const real_t phi = (real_t)j * Math::TAU / (real_t)segments;
+					points.push_back(physx::PxVec3((physx::PxReal)(center + cos(theta) * radius), (physx::PxReal)(sin(theta) * cos(phi) * radius), (physx::PxReal)(sin(theta) * sin(phi) * radius)));
+				}
+			}
+		}
+	}
+	if (points.is_empty()) {
+		return nullptr;
+	}
+	return physx_cook_convex_hull(points);
+}
+
+const physx::PxGeometry *physx_scaled_geometry(PhysXShape3D *p_shape, const Vector3 &p_scale, physx::PxGeometryHolder &r_holder) {
+	if (p_shape->geometry == nullptr) {
+		return nullptr;
+	}
+	// Zero or negative scale is degenerate for PhysX; clamp it to a tiny positive value.
+	const Vector3 scale(MAX(Math::abs(p_scale.x), 1e-4f), MAX(Math::abs(p_scale.y), 1e-4f), MAX(Math::abs(p_scale.z), 1e-4f));
+	if (scale.is_equal_approx(Vector3(1, 1, 1))) {
+		return p_shape->geometry;
+	}
+	const bool uniform = Math::is_equal_approx(scale.x, scale.y) && Math::is_equal_approx(scale.y, scale.z);
+	switch (p_shape->type) {
+		case PS3DE::SHAPE_BOX: {
+			const physx::PxVec3 half = p_shape->box_geometry.halfExtents;
+			r_holder.storeAny(physx::PxBoxGeometry(half.x * scale.x, half.y * scale.y, half.z * scale.z));
+			return &r_holder.any();
+		}
+		case PS3DE::SHAPE_SPHERE: {
+			if (uniform) {
+				r_holder.storeAny(physx::PxSphereGeometry(p_shape->sphere_geometry.radius * scale.x));
+				return &r_holder.any();
+			}
+		} break;
+		case PS3DE::SHAPE_CAPSULE: {
+			// The capsule axis is Godot's Y, so the half height follows scale.y. The radial
+			// directions are Godot's X and Z, which is exact only when they match.
+			if (Math::is_equal_approx(scale.x, scale.z)) {
+				r_holder.storeAny(physx::PxCapsuleGeometry(p_shape->capsule_geometry.radius * scale.x, p_shape->capsule_geometry.halfHeight * scale.y));
+				return &r_holder.any();
+			}
+		} break;
+		case PS3DE::SHAPE_CYLINDER:
+		case PS3DE::SHAPE_CONVEX_POLYGON: {
+			r_holder.storeAny(physx::PxConvexMeshGeometry(p_shape->convex_mesh, physx::PxMeshScale(to_px(scale))));
+			return &r_holder.any();
+		}
+		case PS3DE::SHAPE_CONCAVE_POLYGON: {
+			r_holder.storeAny(physx::PxTriangleMeshGeometry(p_shape->triangle_mesh, physx::PxMeshScale(to_px(scale)), p_shape->triangle_geometry.meshFlags));
+			return &r_holder.any();
+		}
+		case PS3DE::SHAPE_HEIGHTMAP: {
+			const physx::PxHeightFieldGeometry &base = p_shape->heightfield_geometry;
+			r_holder.storeAny(physx::PxHeightFieldGeometry(base.heightField, base.heightFieldFlags, base.heightScale * scale.y, base.rowScale * scale.x, base.columnScale * scale.z));
+			return &r_holder.any();
+		}
+		default: {
+			// Planes, separation rays and custom shapes are not scaled.
+			return p_shape->geometry;
+		}
+	}
+	// Non-uniform sphere or capsule: scale a convex hull that approximates the shape.
+	if (p_shape->proxy_mesh == nullptr) {
+		p_shape->proxy_mesh = physx_build_proxy_mesh(p_shape);
+		ERR_FAIL_NULL_V_MSG(p_shape->proxy_mesh, nullptr, "Failed to cook a convex proxy for a non-uniformly scaled PhysX shape.");
+	}
+	// Capsule proxies live in PhysX's frame, where X is the axis and Y/Z are radial.
+	const Vector3 proxy_scale = p_shape->type == PS3DE::SHAPE_CAPSULE ? Vector3(scale.y, scale.x, scale.z) : scale;
+	r_holder.storeAny(physx::PxConvexMeshGeometry(p_shape->proxy_mesh, physx::PxMeshScale(to_px(proxy_scale))));
+	return &r_holder.any();
 }
 
 bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
@@ -586,7 +690,9 @@ bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 				max_height = MAX(max_height, heights[i]);
 			}
 			const real_t range = MAX(max_height - min_height, CMP_EPSILON);
-			const real_t height_scale = range / 32767.0f;
+			// PhysX rejects a height scale below PX_MIN_HEIGHTFIELD_Y_SCALE (0.0001 / 0xFFFF, for example a flat field),
+			// which makes the shape creation fail, so clamp the scale to that minimum.
+			const real_t height_scale = MAX(range / 32767.0f, (real_t)(0.0001f / 65535.0f));
 			// PhysX rows run along X (Godot width) and columns along Z (Godot depth);
 			// sample(row, col) is stored at row * nbColumns + col.
 			LocalVector<physx::PxHeightFieldSample> samples;
@@ -622,7 +728,7 @@ bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 	return p_shape->geometry != nullptr;
 }
 
-physx::PxShape *PhysXPhysicsServer3D::create_px_shape(PhysXShape3D *p_shape, physx::PxMaterial *p_material, bool p_trigger) {
+physx::PxShape *PhysXPhysicsServer3D::create_px_shape(PhysXShape3D *p_shape, physx::PxMaterial *p_material, bool p_trigger, const Vector3 &p_scale) {
 	if (p_shape->dirty) {
 		build_shape_geometry(p_shape);
 	}
@@ -631,11 +737,17 @@ physx::PxShape *PhysXPhysicsServer3D::create_px_shape(PhysXShape3D *p_shape, phy
 	}
 	physx::PxShapeFlags flags = physx::PxShapeFlag::eSCENE_QUERY_SHAPE;
 	flags |= p_trigger ? physx::PxShapeFlag::Enum(physx::PxShapeFlag::eTRIGGER_SHAPE) : physx::PxShapeFlag::Enum(physx::PxShapeFlag::eSIMULATION_SHAPE);
-	physx::PxShape *shape = physx_get_physics()->createShape(*p_shape->geometry, *p_material, true, flags);
+	physx::PxGeometryHolder holder;
+	const physx::PxGeometry *geometry = physx_scaled_geometry(p_shape, p_scale, holder);
+	if (geometry == nullptr) {
+		return nullptr;
+	}
+	physx::PxShape *shape = physx_get_physics()->createShape(*geometry, *p_material, true, flags);
 	return shape;
 }
 
 void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXBody3D *p_body, int p_index) {
+	const Vector3 owner_scale = p_body->world_scale;
 	ERR_FAIL_INDEX(p_index, p_body->shapes.size());
 	PhysXShapeAttachment &attachment = p_body->shapes.write[p_index];
 	if (attachment.px_shape != nullptr) {
@@ -649,12 +761,16 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXBody3D *p_body, int p_inde
 	if (p_body->material == nullptr) {
 		apply_body_material(p_body);
 	}
-	attachment.px_shape = create_px_shape(attachment.shape, p_body->material, false);
+	const Vector3 total_scale = p_body->world_scale * physx_abs_scale(attachment.transform.basis);
+	attachment.px_shape = create_px_shape(attachment.shape, p_body->material, false, total_scale);
 	attachment.geometry_generation = attachment.shape->geometry_generation;
 	if (attachment.px_shape == nullptr) {
 		return;
 	}
-	attachment.px_shape->setLocalPose(to_px(attachment_local_transform(attachment.shape, attachment.transform)));
+	// The owner scale also scales the offset: world = owner_basis * owner_scale * local_origin.
+	Transform3D local = attachment_local_transform(attachment.shape, attachment.transform);
+	local.origin = local.origin * owner_scale;
+	attachment.px_shape->setLocalPose(to_px(local));
 	if (p_body->space != nullptr) {
 		physx_apply_contact_offsets(attachment.px_shape, p_body->space);
 	}
@@ -664,6 +780,7 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXBody3D *p_body, int p_inde
 }
 
 void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXArea3D *p_area, int p_index) {
+	const Vector3 owner_scale = p_area->world_scale;
 	ERR_FAIL_INDEX(p_index, p_area->shapes.size());
 	PhysXShapeAttachment &attachment = p_area->shapes.write[p_index];
 	if (attachment.px_shape != nullptr) {
@@ -675,13 +792,17 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXArea3D *p_area, int p_inde
 		return;
 	}
 	physx::PxMaterial *material = physx_get_physics()->createMaterial(0.0f, 0.0f, 0.0f);
-	attachment.px_shape = create_px_shape(attachment.shape, material, true);
+	const Vector3 total_scale = p_area->world_scale * physx_abs_scale(attachment.transform.basis);
+	attachment.px_shape = create_px_shape(attachment.shape, material, true, total_scale);
 	material->release();
 	attachment.geometry_generation = attachment.shape->geometry_generation;
 	if (attachment.px_shape == nullptr) {
 		return;
 	}
-	attachment.px_shape->setLocalPose(to_px(attachment_local_transform(attachment.shape, attachment.transform)));
+	// The owner scale also scales the offset: world = owner_basis * owner_scale * local_origin.
+	Transform3D local = attachment_local_transform(attachment.shape, attachment.transform);
+	local.origin = local.origin * owner_scale;
+	attachment.px_shape->setLocalPose(to_px(local));
 	attachment.px_shape->setSimulationFilterData(physx::PxFilterData(p_area->collision_layer, p_area->collision_mask, 0, 0));
 	attachment.px_shape->setQueryFilterData(physx::PxFilterData(p_area->collision_layer, p_area->collision_mask, 0, 0));
 	p_area->actor->attachShape(*attachment.px_shape);
@@ -759,7 +880,8 @@ void PhysXPhysicsServer3D::reset_body_mass_properties(PhysXBody3D *p_body) {
 			if (attachment.shape->dirty) {
 				build_shape_geometry(attachment.shape);
 			}
-			volume += geometry_volume(attachment.shape);
+			const Vector3 total_scale = p_body->world_scale * physx_abs_scale(attachment.transform.basis);
+			volume += geometry_volume(attachment.shape) * total_scale.x * total_scale.y * total_scale.z;
 		}
 	}
 	if (volume > CMP_EPSILON && p_body->mass > 0.0) {
@@ -1550,6 +1672,15 @@ void PhysXPhysicsServer3D::area_set_transform(RID p_area, const Transform3D &p_t
 	PhysXArea3D *area = area_owner.get_or_null(p_area);
 	ERR_FAIL_NULL(area);
 	area->transform = p_transform;
+	const Vector3 new_scale = physx_abs_scale(p_transform.basis);
+	if (!new_scale.is_equal_approx(area->world_scale)) {
+		area->world_scale = new_scale;
+		if (area->actor != nullptr) {
+			for (int i = 0; i < area->shapes.size(); i++) {
+				attach_shape_to_actor(area, i);
+			}
+		}
+	}
 	if (area->actor != nullptr) {
 		area->actor->setGlobalPose(to_px(p_transform));
 	}
@@ -2052,6 +2183,18 @@ void PhysXPhysicsServer3D::body_set_state(RID p_body, PS3DE::BodyState p_state, 
 		case PS3DE::BODY_STATE_TRANSFORM: {
 			const Transform3D new_transform = p_variant;
 			body->transform = new_transform;
+			const Vector3 new_scale = physx_abs_scale(new_transform.basis);
+			if (!new_scale.is_equal_approx(body->world_scale)) {
+				body->world_scale = new_scale;
+				if (body->actor != nullptr) {
+					for (int i = 0; i < body->shapes.size(); i++) {
+						attach_shape_to_actor(body, i);
+					}
+					if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
+						reset_body_mass_properties(body);
+					}
+				}
+			}
 			if (body->actor != nullptr) {
 				if (body->mode == PS3DE::BODY_MODE_KINEMATIC) {
 					// Applied as a kinematic target in step_space so PhysX can derive velocity.
