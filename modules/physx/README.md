@@ -10,8 +10,15 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
 ### Shapes (PhysicsShape3D / direct space state queries)
 - Box, sphere, capsule (axis aligned with Godot's Y), cylinder, convex mesh
   (cooked via PhysX convex cooking), triangle mesh, heightfield, plane.
-- Margins, custom solver bias (stored; PhysX has no direct equivalent),
-  shapes attached to bodies and areas with transforms/disabled flags.
+- Shapes attached to bodies and areas with transforms, scale and disabled
+  flags. Scale is applied to the geometry; non-uniformly scaled spheres and
+  capsules are approximated by a convex hull.
+- The shape margin and custom solver bias are stored only. As in the other
+  Godot backends, the margin does not change the size of a shape.
+- Triangle meshes collide on the front of their faces (clockwise winding), and
+  also on the back with `backface_collision`.
+- Heightfields are centered on the shape. Heights that are not a number (`NAN`)
+  make holes.
 - Convex hulls are cooked with tolerant retries (plane shifting, quantized
   input). A hull that still cannot be cooked is reported with an error and the
   shape is disabled; no bounding-box substitute is used.
@@ -19,12 +26,16 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
 ### Bodies (PhysicsBody3D)
 - Static, kinematic (driven via `setKinematicTarget`) and rigid bodies.
 - Mass/inertia (from shape volume or explicit values), center of mass,
-  friction/restitution, collision layer/mask, collision priority (stored),
+  friction/restitution (including rough and absorbent materials), collision
+  layer/mask, collision priority (only used by `body_test_motion`),
   user flags, CCD, sleep flags, axis locks, linear/angular velocity, gravity
   scale, damping, constant forces/torques, impulse/force application,
   max contacts reported and contacts depth threshold, collision exceptions.
+- One matching mask is enough for two bodies to collide. A body whose mask does
+  not include the layer of the other one is not affected by the collision.
+- Constant velocities of static and kinematic bodies (conveyor belts).
 - Body states (transform, velocities, sleeping) and force/state integration
-  callbacks.
+  callbacks. The callbacks only run for bodies that were simulated.
 
 ### Areas (PhysicsArea3D, triggers)
 - Static actors with trigger shapes; gravity and damping overrides are applied
@@ -34,17 +45,14 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
   delivery is deferred to `flush_queries()` so it runs on the main thread.
 
 ### Queries (PhysicsDirectSpaceState3D)
-- Ray, point, shape overlap queries and `cast_motion` (used by
-  `CharacterBody3D.test_motion`).
-- `collide_shape` inflates box, sphere and capsule query shapes by the query
-  margin and reports every overlapping pair without a fixed hit cap. Convex and
-  mesh query shapes ignore the query margin (PhysX cannot inflate them).
-  Each pair's normal and depth come from PhysX `computePenetration`. The points
-  are approximations of the surface points along that normal, not an exact
-  contact manifold. If PhysX cannot provide a penetration vector, the points
-  fall back to alternating closest-point projections.
-- `body_test_motion` via shape casts.
-- Collision exception support.
+- Ray, point and shape overlap queries, `cast_motion`, `collide_shape`,
+  `rest_info` and `get_closest_point_to_object_volume`.
+- Margins and contact points come from the PhysX contact generation
+  (`PxGenerateContacts`), so they work for every combination of shapes except
+  for pairs of planes, triangle meshes and heightfields.
+- `body_test_motion` (`CharacterBody3D`, `AnimatableBody3D` and
+  `move_and_collide`) recovers from overlaps, casts the shapes and reports the
+  contacts, following the other Godot backends. Separation rays are supported.
 
 ### Contacts and events
 - Contact data for reported rigid-body contacts (position, normal, impulse,
@@ -64,10 +72,8 @@ Real PhysX constraints are created and simulated:
   joints referencing a freed body are released with it.
 
 ### Tests
-- `tests/scene/test_physx_physics_server_3d.cpp` covers joint parameter
-  storage for pin/hinge/slider/cone-twist/6DOF, gravity-driven motion, shared
-  shape rebinding, main-thread area callbacks, area override priority/totals,
-  point-gravity falloff, and character-style motion against an obstacle.
+- `tests/scene/test_physx_physics_server_3d.cpp` covers queries, body motion,
+  bodies, areas, contacts, shapes and joints.
 
 ## Known limitations (loose ends)
 
@@ -89,16 +95,13 @@ Godot-side state where the corresponding Godot API exists:
   negated shape rest offset. Changing these parameters updates existing shapes.
 - **Wind** is stored only. Godot's API applies wind only to `SoftBody3D`, and
   soft bodies are not simulated by this module.
-- **Collision priority**, the contact recycle radius and the default contact
-  bias are stored only: PhysX has no direct equivalents, and PhysX's bounce
-  threshold is not exposed to Godot's API.
+- The contact recycle radius and the default contact bias are stored only:
+  PhysX has no direct equivalents. Impacts slower than 1 m/s do not bounce.
+- Contact forces between bodies ignore the **collision priority**.
 - Joint limit softness/bias/damping and PinJoint bias/damping/impulse clamp
   are stored but not forwarded to PhysX limit springs. Godot's softness values
   are dimensionless factors without a direct conversion to PhysX stiffness and
   damping; a physical model is needed first.
-- Sweep tests for triangle mesh / heightfield shapes are approximate
-  (no full triangle/heightfield sweep implementation).
-- Transforms with non-uniform scale are orthonormalized.
 - **2D**: there is no 2D engine anymore (GodotPhysics2D removed). PhysX has
   no 2D API, so projects without a 2D engine fall back to the Dummy 2D
   physics server (with a warning at startup).

@@ -251,15 +251,6 @@
 /modules/websocket/editor/                    @godotengine/network @godotengine/editor
 
 ## Physics
-/modules/godot_physics_2d/                    @godotengine/physics
-/modules/godot_physics_2d/**/*.py             @godotengine/physics @godotengine/buildsystem
-/modules/godot_physics_2d/**/SCsub            @godotengine/physics @godotengine/buildsystem
-/modules/godot_physics_3d/                    @godotengine/physics
-/modules/godot_physics_3d/**/*.py             @godotengine/physics @godotengine/buildsystem
-/modules/godot_physics_3d/**/SCsub            @godotengine/physics @godotengine/buildsystem
-/modules/jolt_physics/                        @godotengine/physics @godotengine/jolt-physics
-/modules/jolt_physics/**/*.py                 @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem
-/modules/jolt_physics/**/SCsub                @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem
 /modules/physx/                                @godotengine/physics
 /modules/physx/**/*.py                         @godotengine/physics @godotengine/buildsystem
 /modules/physx/**/SCsub                        @godotengine/physics @godotengine/buildsystem
@@ -525,4 +516,3 @@
 # Thirdparty
 
 /thirdparty/                                  @godotengine/buildsystem
-/thirdparty/jolt_physics/                     @godotengine/buildsystem @godotengine/jolt-physics

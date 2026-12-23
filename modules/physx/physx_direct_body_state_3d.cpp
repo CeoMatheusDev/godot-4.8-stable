@@ -37,8 +37,8 @@ Vector3 PhysXDirectBodyState3D::get_total_gravity() const {
 	if (body->total_environment_valid) {
 		return body->total_gravity;
 	}
-	const Vector3 gravity = body->space != nullptr ? server->get_space_gravity(body->space) : Vector3(0, -9.81f, 0);
-	return gravity * body->gravity_scale;
+	const PhysXArea3D *area = body->space != nullptr ? body->space->default_area : nullptr;
+	return area != nullptr ? server->get_area_gravity(area, server->get_body_transform(body).origin) * body->gravity_scale : Vector3();
 }
 
 real_t PhysXDirectBodyState3D::get_total_linear_damp() const {
@@ -48,13 +48,8 @@ real_t PhysXDirectBodyState3D::get_total_linear_damp() const {
 	if (body->total_environment_valid) {
 		return body->total_linear_damp;
 	}
-	real_t damp = body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->linear_damp : 0.0f;
-	if (body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE && body->space != nullptr && body->space->default_area != nullptr) {
-		damp += body->space->default_area->linear_damp;
-	} else if (body->linear_damp_mode != PS3DE::BODY_DAMP_MODE_COMBINE) {
-		damp = body->linear_damp;
-	}
-	return damp;
+	const PhysXArea3D *area = body->space != nullptr ? body->space->default_area : nullptr;
+	return body->linear_damp + (area != nullptr && body->linear_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? area->linear_damp : (real_t)0.0);
 }
 
 real_t PhysXDirectBodyState3D::get_total_angular_damp() const {
@@ -64,33 +59,23 @@ real_t PhysXDirectBodyState3D::get_total_angular_damp() const {
 	if (body->total_environment_valid) {
 		return body->total_angular_damp;
 	}
-	real_t damp = body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? body->angular_damp : 0.0f;
-	if (body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE && body->space != nullptr && body->space->default_area != nullptr) {
-		damp += body->space->default_area->angular_damp;
-	} else if (body->angular_damp_mode != PS3DE::BODY_DAMP_MODE_COMBINE) {
-		damp = body->angular_damp;
-	}
-	return damp;
+	const PhysXArea3D *area = body->space != nullptr ? body->space->default_area : nullptr;
+	return body->angular_damp + (area != nullptr && body->angular_damp_mode == PS3DE::BODY_DAMP_MODE_COMBINE ? area->angular_damp : (real_t)0.0);
 }
 
 Vector3 PhysXDirectBodyState3D::get_center_of_mass() const {
-	if (body == nullptr || body->actor == nullptr) {
-		return body != nullptr ? server->get_body_transform(body).origin : Vector3();
-	}
-	if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
-		return to_godot(body->actor->getGlobalPose().transform(static_cast<physx::PxRigidDynamic *>(body->actor)->getCMassLocalPose().p));
-	}
-	return server->get_body_transform(body).origin;
+	// Relative to the origin of the body, but in global axes.
+	return body != nullptr && server != nullptr ? server->get_body_center_of_mass_offset(body) : Vector3();
 }
 
 Vector3 PhysXDirectBodyState3D::get_center_of_mass_local() const {
-	if (body == nullptr || body->actor == nullptr) {
+	if (body == nullptr) {
 		return Vector3();
 	}
-	if (body->mode == PS3DE::BODY_MODE_RIGID || body->mode == PS3DE::BODY_MODE_RIGID_LINEAR) {
-		return to_godot(static_cast<physx::PxRigidDynamic *>(body->actor)->getCMassLocalPose().p);
+	if (body->actor == nullptr || !body->is_dynamic()) {
+		return body->center_of_mass;
 	}
-	return Vector3();
+	return to_godot(static_cast<physx::PxRigidDynamic *>(body->actor)->getCMassLocalPose().p);
 }
 
 Basis PhysXDirectBodyState3D::get_principal_inertia_axes() const {
@@ -99,7 +84,7 @@ Basis PhysXDirectBodyState3D::get_principal_inertia_axes() const {
 	}
 	// PhysX stores the principal axes rotation in the mass-space pose of the center of mass.
 	const physx::PxTransform cmass_pose = static_cast<physx::PxRigidDynamic *>(body->actor)->getCMassLocalPose();
-	return Basis(to_godot(cmass_pose.q)).orthonormalized();
+	return Basis(to_godot(body->actor->getGlobalPose().q * cmass_pose.q)).orthonormalized();
 }
 
 real_t PhysXDirectBodyState3D::get_inverse_mass() const {
@@ -124,11 +109,7 @@ Basis PhysXDirectBodyState3D::get_inverse_inertia_tensor() const {
 	}
 	const Vector3 inv = get_inverse_inertia();
 	const Basis axes = get_principal_inertia_axes();
-	Basis tensor;
-	tensor.set_column(0, axes.get_column(0) * inv.x);
-	tensor.set_column(1, axes.get_column(1) * inv.y);
-	tensor.set_column(2, axes.get_column(2) * inv.z);
-	return tensor;
+	return axes * Basis::from_scale(inv) * axes.transposed();
 }
 
 void PhysXDirectBodyState3D::set_linear_velocity(const Vector3 &p_velocity) {
