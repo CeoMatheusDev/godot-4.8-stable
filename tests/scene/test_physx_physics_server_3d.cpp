@@ -36,7 +36,9 @@ TEST_FORCE_LINK(test_physx_physics_server_3d)
 
 #include "core/object/callable_mp.h"
 #include "core/os/thread.h"
+#include "scene/resources/3d/primitive_meshes.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_server.h"
 
 #include <cfloat>
 
@@ -1612,6 +1614,201 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Heightmaps are centered and can h
 	// Only the triangle that uses the missing sample is a hole.
 	CHECK(height_at(-1.8, -0.8) == -100.0);
 	CHECK(height_at(-1.2, -0.2) == doctest::Approx(1.0).epsilon(0.001));
+}
+
+// A soft body made of a square grid of vertices in the XZ plane. Vertex `x + z * (p_cells + 1)` is at
+// column `x` and row `z`.
+static RID create_cloth(TestSpace &p_space, RID &r_mesh, int p_cells, real_t p_size, const Vector3 &p_position) {
+	PackedVector3Array vertices;
+	PackedInt32Array indices;
+	const int row = p_cells + 1;
+	for (int z = 0; z < row; z++) {
+		for (int x = 0; x < row; x++) {
+			vertices.push_back(Vector3((real_t)x / p_cells - 0.5, 0, (real_t)z / p_cells - 0.5) * p_size);
+			if (x < p_cells && z < p_cells) {
+				const int i = x + z * row;
+				indices.append_array(PackedInt32Array({ i, i + 1, i + row, i + 1, i + row + 1, i + row }));
+			}
+		}
+	}
+	Array arrays;
+	arrays.resize(RSE::ARRAY_MAX);
+	arrays[RSE::ARRAY_VERTEX] = vertices;
+	arrays[RSE::ARRAY_INDEX] = indices;
+	r_mesh = RenderingServer::get_singleton()->mesh_create();
+	RenderingServer::get_singleton()->mesh_add_surface_from_arrays(r_mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+
+	RID cloth = p_space.server->soft_body_create();
+	p_space.objects.push_back(cloth);
+	p_space.server->soft_body_set_mesh(cloth, r_mesh);
+	p_space.server->soft_body_set_transform(cloth, Transform3D(Basis(), p_position));
+	p_space.server->soft_body_set_space(cloth, p_space.space);
+	return cloth;
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Soft bodies fall and drape over other bodies") {
+	TestSpace space;
+	space.body(PS3DE::BODY_MODE_STATIC, space.floor_mesh(5));
+	space.body(PS3DE::BODY_MODE_STATIC, space.sphere(0.5), Vector3(0, 0.5, 0));
+	RID mesh;
+	RID cloth = create_cloth(space, mesh, 16, 3.0, Vector3(0, 2, 0));
+	CHECK(space.server->soft_body_get_bounds(cloth).is_equal_approx(AABB(Vector3(-1.5, 2, -1.5), Vector3(3, 0, 3))));
+	CHECK(space.server->soft_body_get_point_global_position(cloth, 0).is_equal_approx(Vector3(-1.5, 2, -1.5)));
+
+	space.step(10);
+	// Free fall for 10 steps of 1/60 s.
+	CHECK(space.server->soft_body_get_point_global_position(cloth, 0).y == doctest::Approx(1.85).epsilon(0.02));
+
+	space.step(400);
+	const AABB bounds = space.server->soft_body_get_bounds(cloth);
+	// The center lies on top of the sphere, and the border hangs down to the floor.
+	CHECK(bounds.get_end().y > 0.95);
+	CHECK(bounds.get_end().y < 1.15);
+	CHECK(bounds.position.y > -0.01);
+	CHECK(bounds.position.y < 0.3);
+	CHECK(space.server->soft_body_get_point_global_position(cloth, 8 + 8 * 17).y > 0.95);
+
+	// It can be hit by rays.
+	PhysicsDirectSpaceState3D *state = space.server->space_get_direct_state(space.space);
+	PS3DT::RayParameters parameters;
+	parameters.from = Vector3(0.05, 5, 0.03);
+	parameters.to = Vector3(0.05, -5, 0.03);
+	PS3DT::RayResult result;
+	REQUIRE(state->intersect_ray(parameters, result));
+	CHECK(result.rid == cloth);
+	CHECK(result.normal.y > 0.9);
+	parameters.exclude.insert(cloth);
+	REQUIRE(state->intersect_ray(parameters, result));
+	CHECK(result.rid != cloth);
+	RenderingServer::get_singleton()->free_rid(mesh);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Pinned soft bodies carry rigid bodies") {
+	TestSpace space;
+	RID mesh;
+	RID cloth = create_cloth(space, mesh, 12, 3.0, Vector3(0, 2, 0));
+	space.server->soft_body_set_simulation_precision(cloth, 20);
+	space.server->soft_body_set_linear_stiffness(cloth, 1.0);
+	for (int i = 0; i < 13; i++) {
+		for (const int vertex : { i, i * 13, i + 12 * 13, i * 13 + 12 }) {
+			space.server->soft_body_pin_point(cloth, vertex, true);
+		}
+	}
+	CHECK(space.server->soft_body_is_point_pinned(cloth, 0));
+	CHECK_FALSE(space.server->soft_body_is_point_pinned(cloth, 14));
+	RID box = space.body(PS3DE::BODY_MODE_RIGID, space.box(Vector3(0.4, 0.4, 0.4)), Vector3(0, 3, 0));
+	// This one is not affected by the layer of the cloth, and the cloth is not affected by it either.
+	RID ghost = space.body(PS3DE::BODY_MODE_RIGID, space.box(Vector3(0.4, 0.4, 0.4)), Vector3(0.1, 5, 0));
+	space.server->body_set_collision_mask(ghost, 0);
+	space.server->body_set_collision_layer(ghost, 0);
+
+	space.step(300);
+	CHECK(space.server->soft_body_get_point_global_position(cloth, 0).is_equal_approx(Vector3(-1.5, 2, -1.5)));
+	const real_t box_height = space.transform(box).origin.y;
+	CHECK(box_height > 1.5);
+	CHECK(box_height < 2.5);
+	CHECK(space.velocity(box).length() < 0.3);
+	CHECK(space.transform(ghost).origin.y < -20.0);
+
+	// Without the pins, both fall.
+	space.server->soft_body_remove_all_pinned_points(cloth);
+	space.step(60);
+	CHECK(space.transform(box).origin.y < box_height - 2.0);
+	RenderingServer::get_singleton()->free_rid(mesh);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Forces, impulses and wind move soft bodies") {
+	TestSpace space{ Vector3() };
+	RID mesh;
+	RID cloth = create_cloth(space, mesh, 4, 1.0, Vector3());
+	space.server->soft_body_set_damping_coefficient(cloth, 0.0);
+	space.server->soft_body_set_total_mass(cloth, 2.0);
+	space.server->soft_body_apply_central_impulse(cloth, Vector3(4, 0, 0));
+	space.step(60);
+	CHECK(space.server->soft_body_get_bounds(cloth).get_center().x == doctest::Approx(2.0).epsilon(0.001));
+
+	// The impulse of a force of 6 for one step is 0.1.
+	space.server->soft_body_apply_central_impulse(cloth, Vector3(-4, 0, 0));
+	space.server->soft_body_apply_central_force(cloth, Vector3(0, 0, 6));
+	space.step(60);
+	CHECK(space.server->soft_body_get_bounds(cloth).get_center().is_equal_approx(Vector3(2, 0, 0.05)));
+
+	RID area = space.server->area_create();
+	space.objects.push_back(area);
+	space.server->area_add_shape(area, space.box(Vector3(10, 10, 10)));
+	space.server->area_set_space(area, space.space);
+	space.server->area_set_param(area, PS3DE::AREA_PARAM_WIND_FORCE_MAGNITUDE, 5.0);
+	space.server->area_set_param(area, PS3DE::AREA_PARAM_WIND_DIRECTION, Vector3(0, 1, 0));
+	CHECK(real_t(space.server->area_get_param(area, PS3DE::AREA_PARAM_WIND_FORCE_MAGNITUDE)) == real_t(5.0));
+	space.step(30);
+	CHECK(space.server->soft_body_get_bounds(cloth).get_center().y > 0.1);
+	RenderingServer::get_singleton()->free_rid(mesh);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Joints attach to the world and survive changes of their bodies") {
+	TestSpace space;
+	RID box = space.box(Vector3(0.25, 0.25, 0.25));
+	RID body = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, -1, 0));
+	RID joint = space.server->joint_create();
+	space.objects.push_back(joint);
+	space.server->joint_make_pin(joint, body, Vector3(0, 1, 0), RID(), Vector3());
+	space.set_velocity(body, Vector3(1, 0, 0));
+	space.step(60);
+	CHECK(space.transform(body).xform(Vector3(0, 1, 0)).length() < 0.02);
+
+	// The other body of a joint can be the missing one as well.
+	space.server->joint_make_pin(joint, RID(), Vector3(0, 5, 0), body, Vector3(0, 1, 0));
+	space.server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 4, 0)));
+	space.step(60);
+	CHECK(space.transform(body).xform(Vector3(0, 1, 0)).distance_to(Vector3(0, 5, 0)) < 0.02);
+
+	// The joint is kept when the body is replaced by one of another mode and back.
+	space.server->body_set_mode(body, PS3DE::BODY_MODE_STATIC);
+	space.step();
+	space.server->body_set_mode(body, PS3DE::BODY_MODE_RIGID);
+	space.step(60);
+	CHECK(space.transform(body).xform(Vector3(0, 1, 0)).distance_to(Vector3(0, 5, 0)) < 0.02);
+
+	// It must not hold on to the world when one of its two bodies is freed.
+	RID anchor = space.server->body_create();
+	space.server->body_set_mode(anchor, PS3DE::BODY_MODE_STATIC);
+	space.server->body_set_space(anchor, space.space);
+	space.server->joint_make_pin(joint, anchor, Vector3(0, 5, 0), body, Vector3(0, 1, 0));
+	space.step(30);
+	CHECK(space.transform(body).origin.y > 3.5);
+	space.server->free_rid(anchor);
+	space.step(60);
+	CHECK(space.transform(body).origin.y < 1.0);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Closed soft bodies are inflated by pressure and stay above the floor") {
+	Ref<SphereMesh> sphere;
+	sphere.instantiate();
+	sphere->set_radial_segments(24);
+	sphere->set_rings(12);
+	// The large floor has its center far away from the contacts.
+	real_t heights[2] = {};
+	const real_t pressures[2] = { 0.0, 100.0 };
+	for (int i = 0; i < 2; i++) {
+		TestSpace space;
+		space.body(PS3DE::BODY_MODE_STATIC, space.box(Vector3(50, 0.5, 50)), Vector3(40, -0.5, 0));
+		RID ball = space.server->soft_body_create();
+		space.objects.push_back(ball);
+		space.server->soft_body_set_mesh(ball, sphere->get_rid());
+		space.server->soft_body_set_transform(ball, Transform3D(Basis(), Vector3(0, 3, 0)));
+		space.server->soft_body_set_pressure_coefficient(ball, pressures[i]);
+		space.server->soft_body_set_space(ball, space.space);
+		real_t lowest = 10.0;
+		for (int j = 0; j < 600; j++) {
+			space.step();
+			lowest = MIN(lowest, space.server->soft_body_get_bounds(ball).position.y);
+		}
+		CHECK(lowest > -0.005);
+		heights[i] = space.server->soft_body_get_bounds(ball).size.y;
+	}
+	// Only the pressure keeps the ball in shape.
+	CHECK(heights[0] < 0.6);
+	CHECK(heights[1] > 0.8);
 }
 
 } // namespace TestPhysxPhysicsServer3D

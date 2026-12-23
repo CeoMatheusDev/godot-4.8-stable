@@ -35,6 +35,7 @@
 #include "geometry/PxHeightFieldGeometry.h"
 #include "geometry/PxTriangleMeshGeometry.h"
 #include "physx_globals.h"
+#include "physx_soft_body_3d.h"
 
 #include "core/templates/rid_owner.h"
 #include "servers/physics_3d/physics_server_3d.h"
@@ -45,8 +46,8 @@ class PhysXDirectBodyState3D;
 class PhysXDirectSpaceState3D;
 struct PhysXJoint3D;
 class PhysXPhysicsServer3D;
+struct PhysXJoint3D;
 struct PhysXShape3D;
-struct PhysXSoftBody3D;
 struct PhysXSpace3D;
 
 struct PhysXShape3D {
@@ -189,6 +190,7 @@ struct PhysXBody3D {
 	ObjectID instance_id;
 
 	HashSet<RID> collision_exceptions;
+	HashSet<PhysXJoint3D *> joints;
 	Vector<PhysXContact3D> contacts;
 	PhysXDirectBodyState3D *direct_state = nullptr;
 
@@ -253,6 +255,8 @@ struct PhysXArea3D {
 	int angular_damp_override_mode = PS3DE::AREA_SPACE_OVERRIDE_DISABLED;
 	real_t angular_damp = 0.0;
 	real_t priority = 0.0;
+	// Only affects soft bodies.
+	PhysXWind3D wind;
 
 	Callable monitor_callback;
 	Callable area_monitor_callback;
@@ -267,6 +271,7 @@ struct PhysXSpace3D {
 	HashMap<PS3DE::SpaceParameter, real_t> params;
 	HashSet<PhysXBody3D *> bodies;
 	HashSet<PhysXArea3D *> areas;
+	HashSet<PhysXSoftBody3D *> soft_bodies;
 	PhysXDirectSpaceState3D *direct_state = nullptr;
 	int debug_max_contacts = 0;
 	Vector<Vector3> debug_contacts;
@@ -296,28 +301,7 @@ struct PhysXJoint3D {
 	Transform3D local_frame_b;
 	Quaternion angular_target_rotation;
 	bool has_angular_target_rotation = false;
-	bool dirty = true;
 	physx::PxJoint *px_joint = nullptr;
-};
-
-struct PhysXSoftBody3D {
-	RID rid;
-	ObjectID instance_id;
-	PhysXSpace3D *space = nullptr;
-	RID mesh;
-	Transform3D transform;
-	uint32_t collision_layer = 1;
-	uint32_t collision_mask = 1;
-	bool ray_pickable = true;
-	HashSet<RID> collision_exceptions;
-	real_t total_mass = 1.0;
-	real_t linear_stiffness = 1.0;
-	real_t shrinking_factor = 0.0;
-	real_t pressure_coefficient = 0.0;
-	real_t damping_coefficient = 0.0;
-	real_t drag_coefficient = 0.0;
-	int simulation_precision = 1;
-	// TODO(physx): SoftBody3D simulation via PhysX deformables is a loose end.
 };
 
 struct PhysXContactEvent {
@@ -382,7 +366,8 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 
 	HashSet<PhysXSpace3D *> active_spaces;
 	HashSet<PhysXSpace3D *> all_spaces;
-	HashSet<PhysXJoint3D *> all_joints;
+	// Joints that have to be created or updated before the next step.
+	HashSet<PhysXJoint3D *> dirty_joints;
 	HashSet<PhysXShape3D *> dirty_shapes;
 	Vector<PhysXAreaEvent> pending_area_events;
 	HashMap<physx::PxActor *, PhysXBody3D *> actor_to_body;
@@ -445,12 +430,14 @@ public:
 	void invalidate_space_environment(PhysXSpace3D *p_space);
 	void commit_pending_transforms(PhysXSpace3D *p_space);
 	void call_body_queries(PhysXBody3D *p_body);
+	void step_soft_bodies(PhysXSpace3D *p_space, real_t p_step);
 	void step_kinematic_body(PhysXBody3D *p_body, real_t p_step);
 	void collect_active_bodies(PhysXSpace3D *p_space);
 	void step_space(PhysXSpace3D *p_space, real_t p_step);
-	void rebuild_joint(PhysXJoint3D *p_joint);
+	void set_joint_bodies(PhysXJoint3D *p_joint, RID p_body_a, RID p_body_b);
+	bool update_joint(PhysXJoint3D *p_joint);
 	void release_joint(PhysXJoint3D *p_joint);
-	void rebuild_dirty_joints();
+	void update_dirty_joints();
 	void release_joints_for_body(PhysXBody3D *p_body);
 	HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> compute_area_overlaps(PhysXArea3D *p_area, bool p_include_areas);
 	void fire_area_monitoring(PhysXArea3D *p_area, const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> &p_current);
@@ -620,7 +607,7 @@ public:
 	PhysicsDirectBodyState3D *body_get_direct_state(RID p_body) override;
 	bool body_test_motion(RID p_body, const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult *r_result = nullptr) override;
 
-	// Soft body (state storage only in the MVP; see physx_soft_body TODO above).
+	// Soft body.
 	RID soft_body_create() override;
 	void soft_body_update_rendering_server(RID p_body, RequiredParam<PhysicsServer3DRenderingServerHandler> p_rendering_server_handler) override;
 	void soft_body_set_space(RID p_body, RID p_space) override;
