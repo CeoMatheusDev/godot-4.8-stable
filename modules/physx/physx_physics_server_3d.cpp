@@ -690,7 +690,9 @@ bool PhysXPhysicsServer3D::build_shape_geometry(PhysXShape3D *p_shape) {
 				max_height = MAX(max_height, heights[i]);
 			}
 			const real_t range = MAX(max_height - min_height, CMP_EPSILON);
-			const real_t height_scale = range / 32767.0f;
+			// PhysX rejects a height scale below PX_MIN_HEIGHTFIELD_Y_SCALE (0.0001 / 0xFFFF, for example a flat field),
+			// which makes the shape creation fail, so clamp the scale to that minimum.
+			const real_t height_scale = MAX(range / 32767.0f, (real_t)(0.0001f / 65535.0f));
 			// PhysX rows run along X (Godot width) and columns along Z (Godot depth);
 			// sample(row, col) is stored at row * nbColumns + col.
 			LocalVector<physx::PxHeightFieldSample> samples;
