@@ -653,6 +653,341 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shape collide reports the other s
 	server->free_rid(box_shape);
 }
 
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Body scale scales its shapes and is kept on state read-back") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+	RID body = server->body_create();
+	server->body_set_mode(body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(body, space);
+	server->body_add_shape(body, box_shape);
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	PS3DT::PointParameters point;
+	PS3DT::ShapeResult results[8];
+
+	// Unscaled, the box face is at x = 0.5.
+	point.position = Vector3(0.8, 0, 0);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+
+	// A body scale of 2 doubles the half extent to 1, so the point at 0.8 is now inside.
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis::from_scale(Vector3(2, 2, 2)), Vector3()));
+	step_and_flush(server);
+	CHECK(state->intersect_point(point, results, 8) == 1);
+	point.position = Vector3(1.2, 0, 0);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+
+	// The node keeps its scale when the state is read back.
+	const Transform3D transform = server->body_get_state(body, PS3DE::BODY_STATE_TRANSFORM);
+	CHECK(transform.basis.get_scale().is_equal_approx(Vector3(2, 2, 2)));
+
+	server->free_rid(body);
+	server->free_rid(box_shape);
+	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Non-uniform body scale stretches box shapes per axis") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+	RID body = server->body_create();
+	server->body_set_mode(body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(body, space);
+	server->body_add_shape(body, box_shape);
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis::from_scale(Vector3(2, 1, 1)), Vector3()));
+	step_and_flush(server);
+
+	// The half extents become (1, 0.5, 0.5).
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	PS3DT::PointParameters point;
+	PS3DT::ShapeResult results[8];
+	point.position = Vector3(0.8, 0.4, 0);
+	CHECK(state->intersect_point(point, results, 8) == 1);
+	point.position = Vector3(0.8, 0.6, 0);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+	point.position = Vector3(0, 0.6, 0.4);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+
+	server->free_rid(body);
+	server->free_rid(box_shape);
+	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Body scale also scales the offset of its shapes") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+	RID body = server->body_create();
+	server->body_set_mode(body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(body, space);
+
+	// The shape sits at local x = 1. With a body scale of 2 it sits at x = 2 and spans [1, 3].
+	server->body_add_shape(body, box_shape, Transform3D(Basis(), Vector3(1, 0, 0)));
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis::from_scale(Vector3(2, 2, 2)), Vector3()));
+	step_and_flush(server);
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	PS3DT::PointParameters point;
+	PS3DT::ShapeResult results[8];
+	point.position = Vector3(2.8, 0, 0);
+	CHECK(state->intersect_point(point, results, 8) == 1);
+	point.position = Vector3(0.7, 0, 0);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+
+	server->free_rid(body);
+	server->free_rid(box_shape);
+	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Non-uniformly scaled sphere approximates an ellipsoid") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.5);
+	RID body = server->body_create();
+	server->body_set_mode(body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(body, space);
+	server->body_add_shape(body, sphere_shape);
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis::from_scale(Vector3(2, 1, 1)), Vector3()));
+	step_and_flush(server);
+
+	// The semi-axes become (1, 0.5, 0.5). The hull is an inscribed approximation, so points near
+	// the surface may be missed, but points well inside or outside are classified correctly.
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	PS3DT::PointParameters point;
+	PS3DT::ShapeResult results[8];
+	point.position = Vector3(0.9, 0, 0);
+	CHECK(state->intersect_point(point, results, 8) == 1);
+	point.position = Vector3(0, 0.7, 0);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+	point.position = Vector3(1.1, 0, 0);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+
+	server->free_rid(body);
+	server->free_rid(sphere_shape);
+	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Scaled query shape collides at its scaled size") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+	RID wall = server->body_create();
+	server->body_set_mode(wall, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(wall, space);
+	server->body_add_shape(wall, box_shape);
+
+	// A query sphere of radius 0.1 centered at x = 0.75 misses the face at x = 0.5 ...
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.1);
+	PS3DT::ShapeParameters parameters;
+	parameters.shape_rid = sphere_shape;
+	parameters.transform = Transform3D(Basis(), Vector3(0.75, 0, 0));
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	Vector<Vector3> results;
+	results.resize(8);
+	int count = 0;
+	CHECK_FALSE(state->collide_shape(parameters, results.ptrw(), 4, count));
+	CHECK(count == 0);
+
+	// ... but scaled by 3 its radius is 0.3, which reaches the face.
+	parameters.transform = Transform3D(Basis::from_scale(Vector3(3, 3, 3)), Vector3(0.75, 0, 0));
+	CHECK(state->collide_shape(parameters, results.ptrw(), 4, count));
+	CHECK(count > 0);
+
+	server->free_rid(sphere_shape);
+	server->free_rid(wall);
+	server->free_rid(space);
+	server->free_rid(box_shape);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Changing a body scale after its shapes exist rebuilds them") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID box_shape = server->box_shape_create();
+	server->shape_set_data(box_shape, Vector3(0.5, 0.5, 0.5));
+	RID body = server->body_create();
+	server->body_set_mode(body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(body, space);
+	server->body_add_shape(body, box_shape);
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	PS3DT::PointParameters point;
+	PS3DT::ShapeResult results[8];
+	point.position = Vector3(0.8, 0, 0);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis::from_scale(Vector3(2, 2, 2)), Vector3()));
+	step_and_flush(server);
+	CHECK(state->intersect_point(point, results, 8) == 1);
+
+	// Scaling back to 1 restores the original size.
+	server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3()));
+	step_and_flush(server);
+	CHECK(state->intersect_point(point, results, 8) == 0);
+
+	server->free_rid(body);
+	server->free_rid(box_shape);
+	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Sphere sweep stops at a triangle mesh face") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+
+	// A wall of two triangles in the plane x = 2.
+	Dictionary mesh_data;
+	PackedVector3Array faces;
+	faces.push_back(Vector3(2, -5, -5));
+	faces.push_back(Vector3(2, -5, 5));
+	faces.push_back(Vector3(2, 5, 5));
+	faces.push_back(Vector3(2, -5, -5));
+	faces.push_back(Vector3(2, 5, 5));
+	faces.push_back(Vector3(2, 5, -5));
+	mesh_data["faces"] = faces;
+	RID mesh_shape = server->concave_polygon_shape_create();
+	server->shape_set_data(mesh_shape, mesh_data);
+	RID wall = server->body_create();
+	server->body_set_mode(wall, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(wall, space);
+	server->body_add_shape(wall, mesh_shape);
+
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.5);
+
+	step_and_flush(server);
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+
+	// The sphere surface reaches x = 1.5 after 1.5 of the 5 units of motion.
+	PS3DT::ShapeParameters parameters;
+	parameters.shape_rid = sphere_shape;
+	parameters.transform = Transform3D(Basis(), Vector3());
+	parameters.motion = Vector3(5, 0, 0);
+	parameters.margin = 0.0;
+	real_t safe = 0.0;
+	real_t unsafe = 0.0;
+	REQUIRE(state->cast_motion(parameters, safe, unsafe, nullptr));
+	CHECK(unsafe == doctest::Approx(0.3).epsilon(0.01));
+
+	// Motion that stops short of the wall is free.
+	parameters.motion = Vector3(1, 0, 0);
+	CHECK(state->cast_motion(parameters, safe, unsafe, nullptr));
+	CHECK(safe == doctest::Approx(1.0));
+	CHECK(unsafe == doctest::Approx(1.0));
+
+	server->free_rid(wall);
+	server->free_rid(mesh_shape);
+	server->free_rid(sphere_shape);
+	server->free_rid(space);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Sphere sweep onto a heightfield matches a flat box floor") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID sphere_shape = server->sphere_shape_create();
+	server->shape_set_data(sphere_shape, 0.5);
+
+	PS3DT::ShapeParameters parameters;
+	parameters.shape_rid = sphere_shape;
+	parameters.transform = Transform3D(Basis(), Vector3(0, 5, 0));
+	parameters.motion = Vector3(0, -10, 0);
+	parameters.margin = 0.0;
+
+	// Reference: a flat box floor whose top face is at y = 0.
+	RID floor_box = server->box_shape_create();
+	server->shape_set_data(floor_box, Vector3(5, 0.5, 5));
+	RID floor_body = server->body_create();
+	server->body_set_mode(floor_body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(floor_body, space);
+	server->body_add_shape(floor_body, floor_box, Transform3D(Basis(), Vector3(0, -0.5, 0)));
+	step_and_flush(server);
+
+	PhysicsDirectSpaceState3D *state = server->space_get_direct_state(space);
+	REQUIRE(state != nullptr);
+	real_t box_safe = 0.0;
+	real_t box_unsafe = 0.0;
+	REQUIRE(state->cast_motion(parameters, box_safe, box_unsafe, nullptr));
+	// The sphere bottom reaches y = 0 after 4.5 of the 10 units of motion.
+	CHECK(box_unsafe == doctest::Approx(0.45).epsilon(0.01));
+
+	// The same floor as a flat 3x3 heightfield at height 0, replacing the box body.
+	server->body_set_space(floor_body, RID());
+	PackedFloat32Array heights;
+	for (int i = 0; i < 9; i++) {
+		heights.push_back(0.0f);
+	}
+	Dictionary height_data;
+	height_data["width"] = 3;
+	height_data["depth"] = 3;
+	height_data["heights"] = heights;
+	height_data["min_height"] = 0.0f;
+	height_data["max_height"] = 0.0f;
+	RID heightmap_shape = server->heightmap_shape_create();
+	server->shape_set_data(heightmap_shape, height_data);
+	RID heightmap_body = server->body_create();
+	server->body_set_mode(heightmap_body, PS3DE::BODY_MODE_STATIC);
+	server->body_set_space(heightmap_body, space);
+	server->body_add_shape(heightmap_body, heightmap_shape);
+	step_and_flush(server);
+
+	real_t height_safe = 0.0;
+	real_t height_unsafe = 0.0;
+	REQUIRE(state->cast_motion(parameters, height_safe, height_unsafe, nullptr));
+	CHECK(height_unsafe == doctest::Approx(box_unsafe).epsilon(0.02));
+
+	server->free_rid(heightmap_body);
+	server->free_rid(heightmap_shape);
+	server->free_rid(floor_body);
+	server->free_rid(floor_box);
+	server->free_rid(sphere_shape);
+	server->free_rid(space);
+}
+
 } // namespace TestPhysxPhysicsServer3D
 
 #endif // PHYSICS_3D_DISABLED

@@ -179,7 +179,7 @@ SweepHitInfo sweep_geometry(physx::PxScene *p_scene, const physx::PxGeometry *p_
 	}
 	real_t safe = 0.0;
 	real_t unsafe = 1.0;
-	for (int i = 0; i < 12; i++) {
+	for (int i = 0; i < 24; i++) {
 		const real_t mid = (safe + unsafe) * 0.5f;
 		if (overlaps_at(mid, nullptr)) {
 			unsafe = mid;
@@ -362,7 +362,9 @@ int PhysXDirectSpaceState3D::intersect_shape(const PS3DT::ShapeParameters &p_par
 	physx::PxBoxGeometry box_geometry;
 	physx::PxSphereGeometry sphere_geometry;
 	physx::PxCapsuleGeometry capsule_geometry;
-	const physx::PxGeometry *geometry = shape->geometry;
+	physx::PxGeometryHolder query_holder;
+	const physx::PxGeometry *geometry = physx_scaled_geometry(shape, physx_abs_scale(p_parameters.transform.basis), query_holder);
+	ERR_FAIL_NULL_V(geometry, 0);
 	const real_t margin = p_parameters.margin;
 	if (margin > 0.0f) {
 		switch (shape->type) {
@@ -384,7 +386,7 @@ int PhysXDirectSpaceState3D::intersect_shape(const PS3DT::ShapeParameters &p_par
 	}
 
 	const Transform3D pose = shape->type == PS3DE::SHAPE_HEIGHTMAP
-			? p_parameters.transform.translated(Vector3(0, shape->heightfield_offset_y, 0))
+			? p_parameters.transform.translated(Vector3(0, shape->heightfield_offset_y * physx_abs_scale(p_parameters.transform.basis).y, 0))
 			: (shape->type == PS3DE::SHAPE_CAPSULE ? p_parameters.transform * Transform3D(physx_capsule_fix_basis(), Vector3()) : p_parameters.transform);
 
 	LocalVector<physx::PxOverlapHit> hits;
@@ -438,15 +440,19 @@ bool PhysXDirectSpaceState3D::cast_motion(const PS3DT::ShapeParameters &p_parame
 		return true;
 	}
 
+	physx::PxGeometryHolder query_holder;
+	const physx::PxGeometry *query_geometry = physx_scaled_geometry(shape, physx_abs_scale(p_parameters.transform.basis), query_holder);
+	ERR_FAIL_NULL_V(query_geometry, false);
+
 	Transform3D pose = p_parameters.transform;
 	if (shape->type == PS3DE::SHAPE_CAPSULE) {
 		pose = pose * Transform3D(physx_capsule_fix_basis(), Vector3());
 	} else if (shape->type == PS3DE::SHAPE_HEIGHTMAP) {
-		pose.origin.y += shape->heightfield_offset_y;
+		pose.origin.y += shape->heightfield_offset_y * physx_abs_scale(p_parameters.transform.basis).y;
 	}
 
 	PhysXQueryFilterCallback filter = make_filter(server, p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas, false, p_parameters.exclude, false);
-	const SweepHitInfo sweep = sweep_geometry(space->scene, shape->geometry, pose, p_parameters.motion, p_parameters.margin, filter);
+	const SweepHitInfo sweep = sweep_geometry(space->scene, query_geometry, pose, p_parameters.motion, p_parameters.margin, filter);
 	if (!sweep.hit) {
 		p_closest_safe = 1.0;
 		p_closest_unsafe = 1.0;
@@ -546,7 +552,7 @@ bool PhysXDirectSpaceState3D::collide_shape(const PS3DT::ShapeParameters &p_para
 	if (shape->type == PS3DE::SHAPE_CAPSULE) {
 		pose = pose * Transform3D(physx_capsule_fix_basis(), Vector3());
 	} else if (shape->type == PS3DE::SHAPE_HEIGHTMAP) {
-		pose.origin.y += shape->heightfield_offset_y;
+		pose.origin.y += shape->heightfield_offset_y * physx_abs_scale(p_parameters.transform.basis).y;
 	}
 
 	PhysXQueryFilterCallback filter = make_filter(server, p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas, false, p_parameters.exclude, true);
@@ -559,9 +565,11 @@ bool PhysXDirectSpaceState3D::collide_shape(const PS3DT::ShapeParameters &p_para
 	physx::PxBoxGeometry inflated_box;
 	physx::PxSphereGeometry inflated_sphere;
 	physx::PxCapsuleGeometry inflated_capsule;
-	const physx::PxGeometry *query_geometry = shape->geometry;
+	physx::PxGeometryHolder query_holder;
+	const physx::PxGeometry *query_geometry = physx_scaled_geometry(shape, physx_abs_scale(p_parameters.transform.basis), query_holder);
+	ERR_FAIL_NULL_V(query_geometry, false);
 	if (p_parameters.margin > 0.0f) {
-		query_geometry = physx_inflate_query_geometry(*shape->geometry, p_parameters.margin, inflated_box, inflated_sphere, inflated_capsule);
+		query_geometry = physx_inflate_query_geometry(*query_geometry, p_parameters.margin, inflated_box, inflated_sphere, inflated_capsule);
 	}
 
 	PhysXOverlapCollector collector;
@@ -637,18 +645,22 @@ bool PhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_paramete
 	}
 	ERR_FAIL_NULL_V(shape->geometry, false);
 
+	physx::PxGeometryHolder query_holder;
+	const physx::PxGeometry *query_geometry = physx_scaled_geometry(shape, physx_abs_scale(p_parameters.transform.basis), query_holder);
+	ERR_FAIL_NULL_V(query_geometry, false);
+
 	Transform3D pose = p_parameters.transform;
 	if (shape->type == PS3DE::SHAPE_CAPSULE) {
 		pose = pose * Transform3D(physx_capsule_fix_basis(), Vector3());
 	} else if (shape->type == PS3DE::SHAPE_HEIGHTMAP) {
-		pose.origin.y += shape->heightfield_offset_y;
+		pose.origin.y += shape->heightfield_offset_y * physx_abs_scale(p_parameters.transform.basis).y;
 	}
 
 	PhysXQueryFilterCallback filter = make_filter(server, p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas, false, p_parameters.exclude, false);
 
 	// GodotPhysics semantics: cast along the motion, then report the contact at the unsafe fraction.
 	if (p_parameters.motion.length() > CMP_EPSILON) {
-		const SweepHitInfo sweep = sweep_geometry(space->scene, shape->geometry, pose, p_parameters.motion, p_parameters.margin, filter);
+		const SweepHitInfo sweep = sweep_geometry(space->scene, query_geometry, pose, p_parameters.motion, p_parameters.margin, filter);
 		if (sweep.hit) {
 			RID collider_rid;
 			ObjectID collider_id;
@@ -674,7 +686,7 @@ bool PhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_paramete
 	physx::PxOverlapHit hits[16];
 	physx::PxOverlapBuffer overlap_buffer(hits, 16);
 	const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(p_parameters.collision_mask);
-	space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
+	space->scene->overlap(*query_geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 	if (overlap_buffer.nbTouches == 0) {
 		return false;
 	}
@@ -690,7 +702,7 @@ bool PhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_paramete
 	physx::PxF32 depth = 0.0f;
 	Vector3 normal;
 	Vector3 point;
-	if (physx::PxGeometryQuery::computePenetration(direction, depth, *shape->geometry, to_px(pose), hit.shape->getGeometry(), to_px(other_pose))) {
+	if (physx::PxGeometryQuery::computePenetration(direction, depth, *query_geometry, to_px(pose), hit.shape->getGeometry(), to_px(other_pose))) {
 		normal = to_godot(direction);
 		physx::PxVec3 closest_other;
 		physx::PxGeometryQuery::pointDistance(to_px(pose.origin), hit.shape->getGeometry(), to_px(other_pose), &closest_other);
@@ -726,7 +738,12 @@ Vector3 PhysXDirectSpaceState3D::get_closest_point_to_object_volume(RID p_object
 			return;
 		}
 		physx::PxVec3 closest;
-		const physx::PxReal dist_sq = physx::PxGeometryQuery::pointDistance(to_px(p_point), *p_shape->geometry, to_px(p_world_pose), &closest);
+		physx::PxGeometryHolder holder;
+		const physx::PxGeometry *geometry = physx_scaled_geometry(p_shape, physx_abs_scale(p_world_pose.basis), holder);
+		if (geometry == nullptr) {
+			return;
+		}
+		const physx::PxReal dist_sq = physx::PxGeometryQuery::pointDistance(to_px(p_point), *geometry, to_px(p_world_pose), &closest);
 		if (dist_sq < 0.0f) {
 			return;
 		}
@@ -816,10 +833,15 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 				continue;
 			}
 			const Transform3D pose = shape_world_pose(shape, transform, attachment.transform);
+			physx::PxGeometryHolder query_holder;
+			const physx::PxGeometry *query_geometry = physx_scaled_geometry(shape, physx_abs_scale(pose.basis), query_holder);
+			if (query_geometry == nullptr) {
+				continue;
+			}
 			physx::PxOverlapHit hits[16];
 			physx::PxOverlapBuffer overlap_buffer(hits, 16);
 			const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(body->collision_mask);
-			body->space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
+			body->space->scene->overlap(*query_geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 			for (physx::PxU32 h = 0; h < overlap_buffer.nbTouches; h++) {
 				const physx::PxOverlapHit &hit = overlap_buffer.touches[h];
 				if (hit.actor == nullptr || hit.shape == nullptr) {
@@ -831,7 +853,7 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 				const Transform3D other_pose = to_godot(hit.actor->getGlobalPose()) * to_godot(hit.shape->getLocalPose());
 				physx::PxVec3 direction;
 				physx::PxF32 depth = 0.0f;
-				if (physx::PxGeometryQuery::computePenetration(direction, depth, *shape->geometry, to_px(pose), hit.shape->getGeometry(), to_px(other_pose))) {
+				if (physx::PxGeometryQuery::computePenetration(direction, depth, *query_geometry, to_px(pose), hit.shape->getGeometry(), to_px(other_pose))) {
 					const Vector3 push = to_godot(direction) * (real_t)depth;
 					transform.origin += push + to_godot(direction) * margin;
 					recovery += push;
@@ -868,7 +890,12 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 				continue;
 			}
 			const Transform3D pose = shape_world_pose(shape, transform, attachment.transform);
-			const SweepHitInfo sweep = sweep_geometry(body->space->scene, shape->geometry, pose, p_parameters.motion, margin, filter);
+			physx::PxGeometryHolder query_holder;
+			const physx::PxGeometry *query_geometry = physx_scaled_geometry(shape, physx_abs_scale(pose.basis), query_holder);
+			if (query_geometry == nullptr) {
+				continue;
+			}
+			const SweepHitInfo sweep = sweep_geometry(body->space->scene, query_geometry, pose, p_parameters.motion, margin, filter);
 			if (sweep.hit) {
 				const real_t fraction = CLAMP(sweep.distance / motion_length, 0.0f, 1.0f);
 				if (fraction < unsafe_fraction) {
@@ -953,10 +980,15 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 			continue;
 		}
 		const Transform3D pose = shape_world_pose(shape, final_transform, attachment.transform);
+		physx::PxGeometryHolder query_holder;
+		const physx::PxGeometry *query_geometry = physx_scaled_geometry(shape, physx_abs_scale(pose.basis), query_holder);
+		if (query_geometry == nullptr) {
+			continue;
+		}
 		physx::PxOverlapHit hits[32];
 		physx::PxOverlapBuffer overlap_buffer(hits, 32);
 		const physx::PxQueryFilterData filter_data = physx_make_query_filter_data(body->collision_mask);
-		body->space->scene->overlap(*shape->geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
+		body->space->scene->overlap(*query_geometry, to_px(pose), overlap_buffer, filter_data, &overlap_filter, nullptr, physx::PxGeometryQueryFlags(physx::PxGeometryQueryFlag::eDEFAULT));
 		for (physx::PxU32 h = 0; h < overlap_buffer.nbTouches; h++) {
 			const physx::PxOverlapHit &hit = overlap_buffer.touches[h];
 			if (hit.actor == nullptr || hit.shape == nullptr) {
@@ -979,7 +1011,7 @@ bool PhysXPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParam
 			const Transform3D other_pose = to_godot(hit.actor->getGlobalPose()) * to_godot(hit.shape->getLocalPose());
 			physx::PxVec3 direction;
 			physx::PxF32 depth = 0.0f;
-			bool have_penetration = physx::PxGeometryQuery::computePenetration(direction, depth, *shape->geometry, to_px(pose), hit.shape->getGeometry(), to_px(other_pose));
+			bool have_penetration = physx::PxGeometryQuery::computePenetration(direction, depth, *query_geometry, to_px(pose), hit.shape->getGeometry(), to_px(other_pose));
 			if (have_penetration) {
 				collision.normal = to_godot(direction);
 				collision.depth = (real_t)depth;
