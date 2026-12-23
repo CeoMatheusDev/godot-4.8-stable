@@ -54,6 +54,14 @@ the default (`physics/3d/physics_engine` hint: `DEFAULT,PhysX,Dummy`).
   `move_and_collide`) recovers from overlaps, casts the shapes and reports the
   contacts, following the other Godot backends. Separation rays are supported.
 
+### Soft bodies (SoftBody3D)
+- PhysX only simulates deformable bodies on the GPU, so
+  `physx_soft_body_3d.cpp` has a position based solver that runs on the CPU.
+- Links (stretching and bending), pressure, damping, pinned points, forces and
+  impulses, area gravity and wind.
+- Contacts with every shape of static, kinematic and rigid bodies, with friction
+  and impulses in both directions. Rays can hit soft bodies.
+
 ### Contacts and events
 - Contact data for reported rigid-body contacts (position, normal, impulse,
   velocities) and per-step contact-pair counting.
@@ -68,8 +76,8 @@ Real PhysX constraints are created and simulated:
 - `SliderJoint3D`, `ConeTwistJoint3D` and `Generic6DOFJoint3D` → `PxD6Joint`
   (linear limits per axis, angular twist/swing limits, pyramid swing limits,
   drives for springs and motors).
-- Joints are rebuilt when configured or when a body actor is (re)created;
-  joints referencing a freed body are released with it.
+- Changing the parameters of a joint updates the existing PhysX joint. It is only
+  created again when its bodies or its position change.
 
 ### Tests
 - `tests/scene/test_physx_physics_server_3d.cpp` covers queries, body motion,
@@ -80,10 +88,9 @@ Real PhysX constraints are created and simulated:
 These are intentionally not implemented in this MVP; they remain stored in
 Godot-side state where the corresponding Godot API exists:
 
-- **Soft bodies** (`SoftBody3D`): only state storage (mass, stiffness,
-  drag, pressure, damping coefficients, transform, collision layer/mask).
-  No deformable volume/surface simulation, no bounds computation, no point
-  manipulation (move/pin/impulse/force) or pinning.
+- **Soft bodies** do not collide with themselves or with other soft bodies. Only
+  their points collide, not the faces between them. The drag coefficient is
+  stored only, as in the other Godot backends, and shape queries ignore them.
 - **Vehicles** and **articulations** of the PhysX SDK: no integration.
 - **Character controllers** (`PxController`): not used; CharacterBody3D
   uses `test_motion` instead.
@@ -93,10 +100,9 @@ Godot-side state where the corresponding Godot API exists:
 - **Contact offsets** map `SPACE_PARAM_CONTACT_MAX_SEPARATION` to the shape
   contact offset and `SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION` to the
   negated shape rest offset. Changing these parameters updates existing shapes.
-- **Wind** is stored only. Godot's API applies wind only to `SoftBody3D`, and
-  soft bodies are not simulated by this module.
 - The contact recycle radius and the default contact bias are stored only:
-  PhysX has no direct equivalents. Impacts slower than 1 m/s do not bounce.
+  PhysX has no direct equivalents. The angular sleep threshold and the time
+  before sleep are stored only, too. Impacts slower than 1 m/s do not bounce.
 - Contact forces between bodies ignore the **collision priority**.
 - Joint limit softness/bias/damping and PinJoint bias/damping/impulse clamp
   are stored but not forwarded to PhysX limit springs. Godot's softness values

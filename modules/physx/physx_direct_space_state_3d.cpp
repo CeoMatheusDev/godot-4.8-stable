@@ -593,7 +593,31 @@ bool PhysXDirectSpaceState3D::intersect_ray(const PS3DT::RayParameters &p_parame
 	}
 
 	physx::PxRaycastBuffer buffer;
-	if (!scene->raycast(to_px(p_parameters.from), to_px(direction), (physx::PxReal)length, buffer, hit_flags, physx_make_query_filter_data(p_parameters.collision_mask), &filter) || !buffer.hasBlock) {
+	const bool found = scene->raycast(to_px(p_parameters.from), to_px(direction), (physx::PxReal)length, buffer, hit_flags, physx_make_query_filter_data(p_parameters.collision_mask), &filter) && buffer.hasBlock;
+
+	// Soft bodies are not part of the PhysX scene.
+	if (p_parameters.collide_with_bodies) {
+		Vector3 to = found ? to_godot(buffer.block.position) : p_parameters.to;
+		const PhysXSoftBody3D *closest = nullptr;
+		for (const PhysXSoftBody3D *soft_body : space->soft_bodies) {
+			if ((p_parameters.collision_mask & soft_body->collision_layer) == 0 || (p_parameters.pick_ray && !soft_body->ray_pickable) || p_parameters.exclude.has(soft_body->rid)) {
+				continue;
+			}
+			if (soft_body->intersect_ray(p_parameters.from, to, r_result.position, r_result.normal)) {
+				closest = soft_body;
+				to = r_result.position;
+			}
+		}
+		if (closest != nullptr) {
+			r_result.rid = closest->rid;
+			r_result.collider_id = closest->instance_id;
+			r_result.shape = 0;
+			r_result.face_index = -1;
+			return true;
+		}
+	}
+
+	if (!found) {
 		return false;
 	}
 	const physx::PxRaycastHit &hit = buffer.block;

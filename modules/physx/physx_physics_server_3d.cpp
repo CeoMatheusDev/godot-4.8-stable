@@ -1386,14 +1386,14 @@ RID PhysXPhysicsServer3D::space_create() {
 	space->rid = rid;
 	all_spaces.insert(space);
 
-	space->params[PS3DE::SPACE_PARAM_CONTACT_RECYCLE_RADIUS] = 0.01;
-	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION] = 0.05;
-	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION] = 0.01;
-	space->params[PS3DE::SPACE_PARAM_CONTACT_DEFAULT_BIAS] = 0.1;
-	space->params[PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD] = 0.1;
-	space->params[PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD] = 8.0 * Math::PI / 180.0;
-	space->params[PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP] = 0.5;
-	space->params[PS3DE::SPACE_PARAM_SOLVER_ITERATIONS] = 16;
+	space->params[PS3DE::SPACE_PARAM_CONTACT_RECYCLE_RADIUS] = GLOBAL_GET("physics/3d/solver/contact_recycle_radius");
+	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION] = GLOBAL_GET("physics/3d/solver/contact_max_separation");
+	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION] = GLOBAL_GET("physics/3d/solver/contact_max_allowed_penetration");
+	space->params[PS3DE::SPACE_PARAM_CONTACT_DEFAULT_BIAS] = GLOBAL_GET("physics/3d/solver/default_contact_bias");
+	space->params[PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD] = GLOBAL_GET("physics/3d/sleep_threshold_linear");
+	space->params[PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD] = GLOBAL_GET("physics/3d/sleep_threshold_angular");
+	space->params[PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP] = GLOBAL_GET("physics/3d/time_before_sleep");
+	space->params[PS3DE::SPACE_PARAM_SOLVER_ITERATIONS] = GLOBAL_GET("physics/3d/solver/solver_iterations");
 
 	const RID default_area_rid = area_create();
 	PhysXArea3D *default_area = area_owner.get_or_null(default_area_rid);
@@ -1690,9 +1690,17 @@ void PhysXPhysicsServer3D::area_set_param(RID p_area, PS3DE::AreaParameter p_par
 		case PS3DE::AREA_PARAM_PRIORITY: {
 			area->priority = p_value;
 		} break;
-		default: {
-			// Wind only applies to soft bodies in Godot's API (see PhysicsServer3D docs). Soft bodies are not
-			// simulated by this module, so the wind parameters are stored only.
+		case PS3DE::AREA_PARAM_WIND_FORCE_MAGNITUDE: {
+			area->wind.force_magnitude = p_value;
+		} break;
+		case PS3DE::AREA_PARAM_WIND_SOURCE: {
+			area->wind.source = p_value;
+		} break;
+		case PS3DE::AREA_PARAM_WIND_DIRECTION: {
+			area->wind.direction = p_value;
+		} break;
+		case PS3DE::AREA_PARAM_WIND_ATTENUATION_FACTOR: {
+			area->wind.attenuation_factor = p_value;
 		} break;
 	}
 	if (area->space != nullptr && area->space->default_area == area) {
@@ -1758,16 +1766,16 @@ Variant PhysXPhysicsServer3D::area_get_param(RID p_area, PS3DE::AreaParameter p_
 			return area->priority;
 		}
 		case PS3DE::AREA_PARAM_WIND_FORCE_MAGNITUDE: {
-			return 0.0;
+			return area->wind.force_magnitude;
 		}
 		case PS3DE::AREA_PARAM_WIND_SOURCE: {
-			return Vector3();
+			return area->wind.source;
 		}
 		case PS3DE::AREA_PARAM_WIND_DIRECTION: {
-			return Vector3(1, 0, 0);
+			return area->wind.direction;
 		}
 		case PS3DE::AREA_PARAM_WIND_ATTENUATION_FACTOR: {
-			return 0.0;
+			return area->wind.attenuation_factor;
 		}
 	}
 	return Variant();
@@ -2227,6 +2235,7 @@ void PhysXPhysicsServer3D::body_set_state(RID p_body, PS3DE::BodyState p_state, 
 			if (!new_scale.is_equal_approx(body->world_scale)) {
 				body->world_scale = new_scale;
 				if (body->actor != nullptr) {
+					release_joints_for_body(body);
 					for (int i = 0; i < body->shapes.size(); i++) {
 						attach_shape_to_actor(body, i);
 					}
@@ -2483,22 +2492,18 @@ bool PhysXPhysicsServer3D::body_is_axis_locked(RID p_body, PS3DE::BodyAxis p_axi
 
 void PhysXPhysicsServer3D::body_add_collision_exception(RID p_body, RID p_body_b) {
 	PhysXBody3D *body = body_owner.get_or_null(p_body);
-	PhysXBody3D *body_b = body_owner.get_or_null(p_body_b);
 	ERR_FAIL_NULL(body);
-	ERR_FAIL_NULL(body_b);
+	// The other body can also be a soft body, which looks at the exceptions of both.
 	body->collision_exceptions.insert(p_body_b);
 	reset_body_filtering(body);
-	reset_body_filtering(body_b);
 }
 
 void PhysXPhysicsServer3D::body_remove_collision_exception(RID p_body, RID p_body_b) {
 	PhysXBody3D *body = body_owner.get_or_null(p_body);
-	PhysXBody3D *body_b = body_owner.get_or_null(p_body_b);
 	ERR_FAIL_NULL(body);
-	ERR_FAIL_NULL(body_b);
+	// The other body can also be a soft body, which looks at the exceptions of both.
 	body->collision_exceptions.erase(p_body_b);
 	reset_body_filtering(body);
-	reset_body_filtering(body_b);
 }
 
 void PhysXPhysicsServer3D::body_get_collision_exceptions(RID p_body, List<RID> *p_exceptions) {
@@ -2585,13 +2590,22 @@ RID PhysXPhysicsServer3D::soft_body_create() {
 }
 
 void PhysXPhysicsServer3D::soft_body_update_rendering_server(RID p_body, RequiredParam<PhysicsServer3DRenderingServerHandler> p_rendering_server_handler) {
-	// No rendering-server update in the MVP (soft bodies are not simulated yet).
+	const PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	EXTRACT_PARAM_OR_FAIL(handler, p_rendering_server_handler);
+	soft_body->update_rendering_server(handler);
 }
 
 void PhysXPhysicsServer3D::soft_body_set_space(RID p_body, RID p_space) {
 	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(soft_body);
+	if (soft_body->space != nullptr) {
+		soft_body->space->soft_bodies.erase(soft_body);
+	}
 	soft_body->space = space_owner.get_or_null(p_space);
+	if (soft_body->space != nullptr) {
+		soft_body->space->soft_bodies.insert(soft_body);
+	}
 }
 
 RID PhysXPhysicsServer3D::soft_body_get_space(RID p_body) const {
@@ -2603,12 +2617,13 @@ RID PhysXPhysicsServer3D::soft_body_get_space(RID p_body) const {
 void PhysXPhysicsServer3D::soft_body_set_mesh(RID p_body, RID p_mesh) {
 	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(soft_body);
-	soft_body->mesh = p_mesh;
+	soft_body->set_mesh(p_mesh);
 }
 
 AABB PhysXPhysicsServer3D::soft_body_get_bounds(RID p_body) const {
-	// TODO(physx): soft body bounds once deformable simulation exists.
-	return AABB();
+	const PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL_V(soft_body, AABB());
+	return soft_body->get_bounds();
 }
 
 void PhysXPhysicsServer3D::soft_body_set_collision_layer(RID p_body, uint32_t p_layer) {
@@ -2658,24 +2673,21 @@ void PhysXPhysicsServer3D::soft_body_get_collision_exceptions(RID p_body, List<R
 void PhysXPhysicsServer3D::soft_body_set_state(RID p_body, PS3DE::BodyState p_state, const Variant &p_variant) {
 	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(soft_body);
-	if (p_state == PS3DE::BODY_STATE_TRANSFORM) {
-		soft_body->transform = p_variant;
-	}
+	ERR_FAIL_COND_MSG(p_state != PS3DE::BODY_STATE_TRANSFORM, "Soft bodies only support the transform state.");
+	soft_body->set_transform(p_variant);
 }
 
 Variant PhysXPhysicsServer3D::soft_body_get_state(RID p_body, PS3DE::BodyState p_state) const {
 	const PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL_V(soft_body, Variant());
-	if (p_state == PS3DE::BODY_STATE_TRANSFORM) {
-		return soft_body->transform;
-	}
-	return Variant();
+	ERR_FAIL_COND_V_MSG(p_state != PS3DE::BODY_STATE_TRANSFORM, Variant(), "Soft bodies only support the transform state.");
+	return soft_body->transform;
 }
 
 void PhysXPhysicsServer3D::soft_body_set_transform(RID p_body, const Transform3D &p_transform) {
 	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(soft_body);
-	soft_body->transform = p_transform;
+	soft_body->set_transform(p_transform);
 }
 
 void PhysXPhysicsServer3D::soft_body_set_ray_pickable(RID p_body, bool p_enable) {
@@ -2699,7 +2711,7 @@ int PhysXPhysicsServer3D::soft_body_get_simulation_precision(RID p_body) const {
 void PhysXPhysicsServer3D::soft_body_set_total_mass(RID p_body, real_t p_total_mass) {
 	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(soft_body);
-	soft_body->total_mass = p_total_mass;
+	soft_body->set_total_mass(p_total_mass);
 }
 
 real_t PhysXPhysicsServer3D::soft_body_get_total_mass(RID p_body) const {
@@ -2723,7 +2735,7 @@ real_t PhysXPhysicsServer3D::soft_body_get_linear_stiffness(RID p_body) const {
 void PhysXPhysicsServer3D::soft_body_set_shrinking_factor(RID p_body, real_t p_shrinking_factor) {
 	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(soft_body);
-	soft_body->shrinking_factor = p_shrinking_factor;
+	soft_body->set_shrinking_factor(p_shrinking_factor);
 }
 
 real_t PhysXPhysicsServer3D::soft_body_get_shrinking_factor(RID p_body) const {
@@ -2769,35 +2781,57 @@ real_t PhysXPhysicsServer3D::soft_body_get_drag_coefficient(RID p_body) const {
 }
 
 void PhysXPhysicsServer3D::soft_body_move_point(RID p_body, int p_point_index, const Vector3 &p_global_position) {
-	// TODO(physx): soft body point manipulation once deformable simulation exists.
+	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	soft_body->set_vertex_position(p_point_index, p_global_position);
 }
 
 Vector3 PhysXPhysicsServer3D::soft_body_get_point_global_position(RID p_body, int p_point_index) const {
 	const PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL_V(soft_body, Vector3());
-	return soft_body->transform.origin;
+	return soft_body->get_vertex_position(p_point_index);
 }
 
 void PhysXPhysicsServer3D::soft_body_apply_point_impulse(RID p_body, int p_point_index, const Vector3 &p_impulse) {
+	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	soft_body->apply_vertex_impulse(p_point_index, p_impulse);
 }
 
 void PhysXPhysicsServer3D::soft_body_apply_point_force(RID p_body, int p_point_index, const Vector3 &p_force) {
+	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	soft_body->apply_vertex_force(p_point_index, p_force);
 }
 
 void PhysXPhysicsServer3D::soft_body_apply_central_impulse(RID p_body, const Vector3 &p_impulse) {
+	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	soft_body->apply_central_impulse(p_impulse);
 }
 
 void PhysXPhysicsServer3D::soft_body_apply_central_force(RID p_body, const Vector3 &p_force) {
+	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	soft_body->apply_central_force(p_force);
 }
 
 void PhysXPhysicsServer3D::soft_body_remove_all_pinned_points(RID p_body) {
+	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	soft_body->unpin_all_vertices();
 }
 
 void PhysXPhysicsServer3D::soft_body_pin_point(RID p_body, int p_point_index, bool p_pin) {
+	PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(soft_body);
+	soft_body->set_vertex_pinned(p_point_index, p_pin);
 }
 
 bool PhysXPhysicsServer3D::soft_body_is_point_pinned(RID p_body, int p_point_index) const {
-	return false;
+	const PhysXSoftBody3D *soft_body = soft_body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL_V(soft_body, false);
+	return soft_body->is_vertex_pinned(p_point_index);
 }
 
 static int g6dof_key(Vector3::Axis p_axis, int p_param) {
@@ -2823,58 +2857,72 @@ RID PhysXPhysicsServer3D::joint_create() {
 	PhysXJoint3D *joint = memnew(PhysXJoint3D);
 	const RID rid = joint_owner.make_rid(joint);
 	joint->rid = rid;
-	all_joints.insert(joint);
 	return rid;
 }
 
+// Destroys the PhysX joint. It is created again as soon as its bodies are ready.
 void PhysXPhysicsServer3D::release_joint(PhysXJoint3D *p_joint) {
-	if (p_joint == nullptr) {
-		return;
-	}
 	if (p_joint->px_joint != nullptr) {
 		p_joint->px_joint->release();
 		p_joint->px_joint = nullptr;
 	}
-	p_joint->dirty = true;
+	dirty_joints.insert(p_joint);
+}
+
+void PhysXPhysicsServer3D::set_joint_bodies(PhysXJoint3D *p_joint, RID p_body_a, RID p_body_b) {
+	release_joint(p_joint);
+	for (const RID &rid : { p_joint->body_a, p_joint->body_b }) {
+		if (PhysXBody3D *body = body_owner.get_or_null(rid)) {
+			body->joints.erase(p_joint);
+		}
+	}
+	p_joint->body_a = p_body_a;
+	p_joint->body_b = p_body_b;
+	for (const RID &rid : { p_body_a, p_body_b }) {
+		if (PhysXBody3D *body = body_owner.get_or_null(rid)) {
+			body->joints.insert(p_joint);
+		}
+	}
 }
 
 void PhysXPhysicsServer3D::release_joints_for_body(PhysXBody3D *p_body) {
-	if (p_body == nullptr) {
-		return;
-	}
-	Vector<PhysXJoint3D *> joints;
-	for (PhysXJoint3D *joint : all_joints) {
-		if (joint->body_a == p_body->rid || joint->body_b == p_body->rid) {
-			joints.push_back(joint);
-		}
-	}
-	for (PhysXJoint3D *joint : joints) {
+	for (PhysXJoint3D *joint : p_body->joints) {
 		release_joint(joint);
 	}
 }
 
-void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
-	if (p_joint == nullptr) {
-		return;
-	}
-	release_joint(p_joint);
-
+// Creates the PhysX joint, or applies the current parameters to it. Returns false while that is not possible.
+bool PhysXPhysicsServer3D::update_joint(PhysXJoint3D *p_joint) {
 	PhysXBody3D *body_a = body_owner.get_or_null(p_joint->body_a);
 	PhysXBody3D *body_b = body_owner.get_or_null(p_joint->body_b);
 	physx::PxPhysics *physics = physx_get_physics();
 	if (physics == nullptr || (body_a == nullptr && body_b == nullptr)) {
-		return;
+		return false;
+	}
+	// A joint stops working when one of its bodies is freed.
+	if ((body_a == nullptr && p_joint->body_a.is_valid()) || (body_b == nullptr && p_joint->body_b.is_valid())) {
+		return false;
 	}
 	// A missing body attaches the joint to the world. A body without an actor is not in a space yet, in
 	// which case the joint is built once it is.
 	if ((body_a != nullptr && body_a->actor == nullptr) || (body_b != nullptr && body_b->actor == nullptr)) {
-		return;
+		return false;
 	}
 	if (body_a != nullptr && body_b != nullptr && body_a->space != body_b->space) {
-		return;
+		return false;
 	}
 	physx::PxRigidActor *actor_a = body_a != nullptr ? body_a->actor : nullptr;
 	physx::PxRigidActor *actor_b = body_b != nullptr ? body_b->actor : nullptr;
+
+	// The frames are relative to the unscaled bodies.
+	Transform3D frame_a = p_joint->local_frame_a;
+	Transform3D frame_b = p_joint->local_frame_b;
+	if (body_a != nullptr) {
+		frame_a.origin *= body_a->world_scale;
+	}
+	if (body_b != nullptr) {
+		frame_b.origin *= body_b->world_scale;
+	}
 
 	const auto read_param = [p_joint](int p_key, real_t p_default) -> real_t {
 		return map_get_or(p_joint->params, p_key, p_default);
@@ -2884,13 +2932,12 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 	};
 
 	const physx::PxTolerancesScale scale = physics->getTolerancesScale();
+	physx::PxJoint *existing = p_joint->px_joint;
 	physx::PxJoint *created = nullptr;
 
 	switch (p_joint->type) {
 		case PS3DE::JOINT_TYPE_PIN: {
-			const Transform3D frame_a = Transform3D(Basis(), p_joint->local_a);
-			const Transform3D frame_b = Transform3D(Basis(), p_joint->local_b);
-			physx::PxSphericalJoint *joint = PxSphericalJointCreate(*physics, actor_a, to_px(frame_a), actor_b, to_px(frame_b));
+			physx::PxSphericalJoint *joint = existing != nullptr ? static_cast<physx::PxSphericalJoint *>(existing) : PxSphericalJointCreate(*physics, actor_a, to_px(frame_a), actor_b, to_px(frame_b));
 			if (joint != nullptr) {
 				joint->setSphericalJointFlag(physx::PxSphericalJointFlag::eLIMIT_ENABLED, false);
 			}
@@ -2898,8 +2945,9 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 		} break;
 
 		case PS3DE::JOINT_TYPE_HINGE: {
-			physx::PxRevoluteJoint *joint = PxRevoluteJointCreate(*physics, actor_a, joint_pose_with_revolute_axis(p_joint->local_frame_a), actor_b, joint_pose_with_revolute_axis(p_joint->local_frame_b));
+			physx::PxRevoluteJoint *joint = existing != nullptr ? static_cast<physx::PxRevoluteJoint *>(existing) : PxRevoluteJointCreate(*physics, actor_a, joint_pose_with_revolute_axis(frame_a), actor_b, joint_pose_with_revolute_axis(frame_b));
 			if (joint != nullptr) {
+				joint->setRevoluteJointFlag(physx::PxRevoluteJointFlag::eLIMIT_ENABLED, false);
 				if (read_flag((int)PS3DE::HINGE_JOINT_FLAG_USE_LIMIT, false)) {
 					// Godot measures the angle of body A relative to body B, PhysX does the opposite. Limits
 					// in the wrong order leave the joint free.
@@ -2910,6 +2958,7 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 						joint->setRevoluteJointFlag(physx::PxRevoluteJointFlag::eLIMIT_ENABLED, true);
 					}
 				}
+				joint->setRevoluteJointFlag(physx::PxRevoluteJointFlag::eDRIVE_ENABLED, false);
 				if (read_flag((int)PS3DE::HINGE_JOINT_FLAG_ENABLE_MOTOR, false)) {
 					const real_t target_velocity = read_param((int)PS3DE::HINGE_JOINT_MOTOR_TARGET_VELOCITY, 0.0f);
 					const real_t max_impulse = read_param((int)PS3DE::HINGE_JOINT_MOTOR_MAX_IMPULSE, 0.0f);
@@ -2922,7 +2971,7 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 		} break;
 
 		case PS3DE::JOINT_TYPE_SLIDER: {
-			physx::PxD6Joint *joint = PxD6JointCreate(*physics, actor_a, to_px(p_joint->local_frame_a), actor_b, to_px(p_joint->local_frame_b));
+			physx::PxD6Joint *joint = existing != nullptr ? static_cast<physx::PxD6Joint *>(existing) : PxD6JointCreate(*physics, actor_a, to_px(frame_a), actor_b, to_px(frame_b));
 			if (joint != nullptr) {
 				// Linear motion along Godot's X axis.
 				const real_t lin_lower = read_param((int)PS3DE::SLIDER_JOINT_LINEAR_LIMIT_LOWER, -1.0f);
@@ -2959,7 +3008,7 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 		} break;
 
 		case PS3DE::JOINT_TYPE_CONE_TWIST: {
-			physx::PxD6Joint *joint = PxD6JointCreate(*physics, actor_a, to_px(p_joint->local_frame_a), actor_b, to_px(p_joint->local_frame_b));
+			physx::PxD6Joint *joint = existing != nullptr ? static_cast<physx::PxD6Joint *>(existing) : PxD6JointCreate(*physics, actor_a, to_px(frame_a), actor_b, to_px(frame_b));
 			if (joint != nullptr) {
 				joint->setMotion(physx::PxD6Axis::eX, physx::PxD6Motion::eLOCKED);
 				joint->setMotion(physx::PxD6Axis::eY, physx::PxD6Motion::eLOCKED);
@@ -2991,7 +3040,7 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 		} break;
 
 		case PS3DE::JOINT_TYPE_6DOF: {
-			physx::PxD6Joint *joint = PxD6JointCreate(*physics, actor_a, to_px(p_joint->local_frame_a), actor_b, to_px(p_joint->local_frame_b));
+			physx::PxD6Joint *joint = existing != nullptr ? static_cast<physx::PxD6Joint *>(existing) : PxD6JointCreate(*physics, actor_a, to_px(frame_a), actor_b, to_px(frame_b));
 			if (joint != nullptr) {
 				joint->setConstraintFlag(physx::PxConstraintFlag::eDRIVE_LIMITS_ARE_FORCES, true);
 				const physx::PxD6Axis::Enum linear_axes[3] = { physx::PxD6Axis::eX, physx::PxD6Axis::eY, physx::PxD6Axis::eZ };
@@ -3028,6 +3077,7 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 					// Linear spring / motor drive.
 					const bool lin_spring = read_flag(g6dof_key(godot_axis, (int)PS3DE::G6DOF_JOINT_FLAG_ENABLE_LINEAR_SPRING), false);
 					const bool lin_motor = read_flag(g6dof_key(godot_axis, (int)PS3DE::G6DOF_JOINT_FLAG_ENABLE_LINEAR_MOTOR), false);
+					joint->setDrive(linear_drives[axis], physx::PxD6JointDrive());
 					if (lin_spring || lin_motor) {
 						real_t stiffness = 0.0f;
 						real_t damping = 0.0f;
@@ -3113,6 +3163,7 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 					const Vector3::Axis godot_axis = (Vector3::Axis)axis;
 					const bool ang_spring = read_flag(g6dof_key(godot_axis, (int)PS3DE::G6DOF_JOINT_FLAG_ENABLE_ANGULAR_SPRING), false);
 					const bool ang_motor = read_flag(g6dof_key(godot_axis, (int)PS3DE::G6DOF_JOINT_FLAG_ENABLE_ANGULAR_MOTOR), false);
+					joint->setDrive(angular_drives[axis], physx::PxD6JointDrive());
 					if (ang_spring || ang_motor) {
 						real_t stiffness = 0.0f;
 						real_t damping = 0.0f;
@@ -3158,35 +3209,37 @@ void PhysXPhysicsServer3D::rebuild_joint(PhysXJoint3D *p_joint) {
 			break;
 	}
 
-	if (created != nullptr) {
-		created->setConstraintFlag(physx::PxConstraintFlag::eCOLLISION_ENABLED, !p_joint->disable_collisions);
-		p_joint->px_joint = created;
+	ERR_FAIL_NULL_V_MSG(created, true, "Failed to create a PhysX joint.");
+	created->setConstraintFlag(physx::PxConstraintFlag::eCOLLISION_ENABLED, !p_joint->disable_collisions);
+	p_joint->px_joint = created;
+	for (PhysXBody3D *body : { body_a, body_b }) {
+		if (physx::PxRigidDynamic *dynamic = get_dynamic(body)) {
+			dynamic->wakeUp();
+		}
 	}
-	p_joint->dirty = created == nullptr;
+	return true;
 }
 
-void PhysXPhysicsServer3D::rebuild_dirty_joints() {
-	Vector<PhysXJoint3D *> joints;
-	for (PhysXJoint3D *joint : all_joints) {
-		joints.push_back(joint);
+void PhysXPhysicsServer3D::update_dirty_joints() {
+	if (dirty_joints.is_empty()) {
+		return;
 	}
-	for (PhysXJoint3D *joint : joints) {
-		if (joint_owner.get_or_null(joint->rid) != joint) {
-			continue;
+	LocalVector<PhysXJoint3D *> updated_joints;
+	for (PhysXJoint3D *joint : dirty_joints) {
+		if (update_joint(joint)) {
+			updated_joints.push_back(joint);
 		}
-		if (joint->dirty || joint->px_joint == nullptr) {
-			rebuild_joint(joint);
-		}
+	}
+	for (PhysXJoint3D *joint : updated_joints) {
+		dirty_joints.erase(joint);
 	}
 }
 
 void PhysXPhysicsServer3D::joint_clear(RID p_joint) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
-	release_joint(joint);
+	set_joint_bodies(joint, RID(), RID());
 	joint->type = PS3DE::JOINT_TYPE_PIN;
-	joint->body_a = RID();
-	joint->body_b = RID();
 	joint->params.clear();
 	joint->flags.clear();
 	joint->local_a = Vector3();
@@ -3234,20 +3287,18 @@ void PhysXPhysicsServer3D::joint_make_pin(RID p_joint, RID p_body_a, const Vecto
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->type = PS3DE::JOINT_TYPE_PIN;
-	joint->body_a = p_body_a;
-	joint->body_b = p_body_b;
+	set_joint_bodies(joint, p_body_a, p_body_b);
 	joint->local_a = p_local_a;
 	joint->local_b = p_local_b;
 	joint->local_frame_a = Transform3D(Basis(), p_local_a);
 	joint->local_frame_b = Transform3D(Basis(), p_local_b);
-	joint->dirty = true;
 }
 
 void PhysXPhysicsServer3D::pin_joint_set_param(RID p_joint, PS3DE::PinJointParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->params[p_param] = p_value;
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 real_t PhysXPhysicsServer3D::pin_joint_get_param(RID p_joint, PS3DE::PinJointParam p_param) const {
@@ -3261,7 +3312,7 @@ void PhysXPhysicsServer3D::pin_joint_set_local_a(RID p_joint, const Vector3 &p_a
 	ERR_FAIL_NULL(joint);
 	joint->local_a = p_a;
 	joint->local_frame_a = Transform3D(Basis(), p_a);
-	joint->dirty = true;
+	release_joint(joint);
 }
 
 Vector3 PhysXPhysicsServer3D::pin_joint_get_local_a(RID p_joint) const {
@@ -3275,7 +3326,7 @@ void PhysXPhysicsServer3D::pin_joint_set_local_b(RID p_joint, const Vector3 &p_b
 	ERR_FAIL_NULL(joint);
 	joint->local_b = p_b;
 	joint->local_frame_b = Transform3D(Basis(), p_b);
-	joint->dirty = true;
+	release_joint(joint);
 }
 
 Vector3 PhysXPhysicsServer3D::pin_joint_get_local_b(RID p_joint) const {
@@ -3288,13 +3339,11 @@ void PhysXPhysicsServer3D::joint_make_hinge(RID p_joint, RID p_body_a, const Tra
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->type = PS3DE::JOINT_TYPE_HINGE;
-	joint->body_a = p_body_a;
-	joint->body_b = p_body_b;
+	set_joint_bodies(joint, p_body_a, p_body_b);
 	joint->local_a = p_hinge_a.origin;
 	joint->local_b = p_hinge_b.origin;
 	joint->local_frame_a = p_hinge_a;
 	joint->local_frame_b = p_hinge_b;
-	joint->dirty = true;
 }
 
 void PhysXPhysicsServer3D::joint_make_hinge_simple(RID p_joint, RID p_body_a, const Vector3 &p_pivot_a, const Vector3 &p_axis_a, RID p_body_b, const Vector3 &p_pivot_b, const Vector3 &p_axis_b) {
@@ -3305,7 +3354,7 @@ void PhysXPhysicsServer3D::hinge_joint_set_param(RID p_joint, PS3DE::HingeJointP
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->params[p_param] = p_value;
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 real_t PhysXPhysicsServer3D::hinge_joint_get_param(RID p_joint, PS3DE::HingeJointParam p_param) const {
@@ -3318,7 +3367,7 @@ void PhysXPhysicsServer3D::hinge_joint_set_flag(RID p_joint, PS3DE::HingeJointFl
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->flags[p_flag] = p_enabled;
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 bool PhysXPhysicsServer3D::hinge_joint_get_flag(RID p_joint, PS3DE::HingeJointFlag p_flag) const {
@@ -3331,20 +3380,18 @@ void PhysXPhysicsServer3D::joint_make_slider(RID p_joint, RID p_body_a, const Tr
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->type = PS3DE::JOINT_TYPE_SLIDER;
-	joint->body_a = p_body_a;
-	joint->body_b = p_body_b;
+	set_joint_bodies(joint, p_body_a, p_body_b);
 	joint->local_a = p_local_frame_a.origin;
 	joint->local_b = p_local_frame_b.origin;
 	joint->local_frame_a = p_local_frame_a;
 	joint->local_frame_b = p_local_frame_b;
-	joint->dirty = true;
 }
 
 void PhysXPhysicsServer3D::slider_joint_set_param(RID p_joint, PS3DE::SliderJointParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->params[p_param] = p_value;
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 real_t PhysXPhysicsServer3D::slider_joint_get_param(RID p_joint, PS3DE::SliderJointParam p_param) const {
@@ -3357,20 +3404,18 @@ void PhysXPhysicsServer3D::joint_make_cone_twist(RID p_joint, RID p_body_a, cons
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->type = PS3DE::JOINT_TYPE_CONE_TWIST;
-	joint->body_a = p_body_a;
-	joint->body_b = p_body_b;
+	set_joint_bodies(joint, p_body_a, p_body_b);
 	joint->local_a = p_local_frame_a.origin;
 	joint->local_b = p_local_frame_b.origin;
 	joint->local_frame_a = p_local_frame_a;
 	joint->local_frame_b = p_local_frame_b;
-	joint->dirty = true;
 }
 
 void PhysXPhysicsServer3D::cone_twist_joint_set_param(RID p_joint, PS3DE::ConeTwistJointParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->params[p_param] = p_value;
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 real_t PhysXPhysicsServer3D::cone_twist_joint_get_param(RID p_joint, PS3DE::ConeTwistJointParam p_param) const {
@@ -3383,13 +3428,11 @@ void PhysXPhysicsServer3D::joint_make_generic_6dof(RID p_joint, RID p_body_a, co
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->type = PS3DE::JOINT_TYPE_6DOF;
-	joint->body_a = p_body_a;
-	joint->body_b = p_body_b;
+	set_joint_bodies(joint, p_body_a, p_body_b);
 	joint->local_a = p_local_frame_a.origin;
 	joint->local_b = p_local_frame_b.origin;
 	joint->local_frame_a = p_local_frame_a;
 	joint->local_frame_b = p_local_frame_b;
-	joint->dirty = true;
 }
 
 void PhysXPhysicsServer3D::generic_6dof_joint_set_param(RID p_joint, Vector3::Axis p_axis, PS3DE::G6DOFJointAxisParam p_param, real_t p_value) {
@@ -3399,7 +3442,7 @@ void PhysXPhysicsServer3D::generic_6dof_joint_set_param(RID p_joint, Vector3::Ax
 	if (p_param == PS3DE::G6DOF_JOINT_ANGULAR_SPRING_EQUILIBRIUM_POINT) {
 		joint->has_angular_target_rotation = false;
 	}
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 real_t PhysXPhysicsServer3D::generic_6dof_joint_get_param(RID p_joint, Vector3::Axis p_axis, PS3DE::G6DOFJointAxisParam p_param) const {
@@ -3414,7 +3457,7 @@ void PhysXPhysicsServer3D::generic_6dof_joint_set_flag(RID p_joint, Vector3::Axi
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
 	joint->flags[g6dof_key(p_axis, p_flag)] = p_enable;
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 bool PhysXPhysicsServer3D::generic_6dof_joint_get_flag(RID p_joint, Vector3::Axis p_axis, PS3DE::G6DOFJointAxisFlag p_flag) const {
@@ -3428,7 +3471,7 @@ void PhysXPhysicsServer3D::generic_6dof_joint_set_angular_target_rotation(RID p_
 	ERR_FAIL_NULL(joint);
 	joint->angular_target_rotation = p_target_rotation.normalized();
 	joint->has_angular_target_rotation = true;
-	joint->dirty = true;
+	dirty_joints.insert(joint);
 }
 
 Quaternion PhysXPhysicsServer3D::generic_6dof_joint_get_angular_target_rotation(RID p_joint) const {
@@ -3543,8 +3586,8 @@ void PhysXPhysicsServer3D::free_area(PhysXArea3D *p_area) {
 
 void PhysXPhysicsServer3D::free_joint(PhysXJoint3D *p_joint) {
 	ERR_FAIL_NULL(p_joint);
-	release_joint(p_joint);
-	all_joints.erase(p_joint);
+	set_joint_bodies(p_joint, RID(), RID());
+	dirty_joints.erase(p_joint);
 	const RID rid = p_joint->rid;
 	joint_owner.free(rid);
 	memdelete(p_joint);
@@ -3552,6 +3595,9 @@ void PhysXPhysicsServer3D::free_joint(PhysXJoint3D *p_joint) {
 
 void PhysXPhysicsServer3D::free_soft_body(PhysXSoftBody3D *p_soft_body) {
 	ERR_FAIL_NULL(p_soft_body);
+	if (p_soft_body->space != nullptr) {
+		p_soft_body->space->soft_bodies.erase(p_soft_body);
+	}
 	const RID rid = p_soft_body->rid;
 	soft_body_owner.free(rid);
 	memdelete(p_soft_body);
@@ -3572,6 +3618,9 @@ void PhysXPhysicsServer3D::free_space(PhysXSpace3D *p_space) {
 	}
 	for (PhysXArea3D *area : areas) {
 		free_area(area);
+	}
+	for (PhysXSoftBody3D *soft_body : p_space->soft_bodies) {
+		soft_body->space = nullptr;
 	}
 	if (p_space->direct_state != nullptr) {
 		memdelete(p_space->direct_state);
@@ -3842,6 +3891,58 @@ void PhysXPhysicsServer3D::fire_area_monitoring(PhysXArea3D *p_area, const HashS
 	p_area->overlapping = p_current;
 }
 
+void PhysXPhysicsServer3D::step_soft_bodies(PhysXSpace3D *p_space, real_t p_step) {
+	if (p_space->soft_bodies.is_empty()) {
+		return;
+	}
+	Vector<PhysXArea3D *> areas;
+	for (PhysXArea3D *area : p_space->areas) {
+		if (area != p_space->default_area && area->actor != nullptr && (area->gravity_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED || area->wind.force_magnitude > CMP_EPSILON)) {
+			areas.push_back(area);
+		}
+	}
+	areas.sort_custom<PhysXAreaPrioritySort>();
+
+	LocalVector<PhysXWind3D> winds;
+	for (PhysXSoftBody3D *soft_body : p_space->soft_bodies) {
+		if (!soft_body->is_simulated()) {
+			continue;
+		}
+		const AABB bounds = soft_body->get_bounds();
+		const physx::PxBoxGeometry bounds_geometry(to_px(bounds.size * (real_t)0.5) + physx::PxVec3(0.001f));
+		const physx::PxTransform bounds_pose(to_px(bounds.get_center()));
+
+		Vector3 gravity;
+		bool gravity_finished = false;
+		winds.clear();
+		for (const PhysXArea3D *area : areas) {
+			if ((area->collision_mask & soft_body->collision_layer) == 0) {
+				continue;
+			}
+			bool inside = false;
+			for (const PhysXShapeAttachment &attachment : area->shapes) {
+				if (attachment.px_shape != nullptr && physx::PxGeometryQuery::overlap(attachment.px_shape->getGeometry(), area->actor->getGlobalPose() * attachment.px_shape->getLocalPose(), bounds_geometry, bounds_pose)) {
+					inside = true;
+					break;
+				}
+			}
+			if (!inside) {
+				continue;
+			}
+			if (!gravity_finished && area->gravity_override_mode != PS3DE::AREA_SPACE_OVERRIDE_DISABLED) {
+				apply_area_override(gravity, get_area_gravity(area, bounds.get_center()), area->gravity_override_mode, gravity_finished);
+			}
+			if (area->wind.force_magnitude > CMP_EPSILON) {
+				winds.push_back(area->wind);
+			}
+		}
+		if (!gravity_finished && p_space->default_area != nullptr) {
+			gravity += get_area_gravity(p_space->default_area, bounds.get_center());
+		}
+		soft_body->step(this, gravity, winds, p_step);
+	}
+}
+
 // Moves a kinematic body to its new transform.
 void PhysXPhysicsServer3D::step_kinematic_body(PhysXBody3D *p_body, real_t p_step) {
 	physx::PxRigidDynamic *kinematic = static_cast<physx::PxRigidDynamic *>(p_body->actor);
@@ -4045,6 +4146,8 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 		}
 	}
 
+	step_soft_bodies(p_space, p_step);
+
 	p_space->scene->simulate((physx::PxReal)p_step);
 	p_space->scene->fetchResults(true);
 
@@ -4107,7 +4210,7 @@ void PhysXPhysicsServer3D::step(real_t p_step) {
 	}
 	stepping = true;
 	last_step = p_step;
-	rebuild_dirty_joints();
+	update_dirty_joints();
 	Vector<PhysXSpace3D *> spaces;
 	for (PhysXSpace3D *space : active_spaces) {
 		spaces.push_back(space);
