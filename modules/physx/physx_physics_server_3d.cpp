@@ -1386,14 +1386,14 @@ RID PhysXPhysicsServer3D::space_create() {
 	space->rid = rid;
 	all_spaces.insert(space);
 
-	space->params[PS3DE::SPACE_PARAM_CONTACT_RECYCLE_RADIUS] = 0.01;
-	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION] = 0.05;
-	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION] = 0.01;
-	space->params[PS3DE::SPACE_PARAM_CONTACT_DEFAULT_BIAS] = 0.1;
-	space->params[PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD] = 0.1;
-	space->params[PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD] = 8.0 * Math::PI / 180.0;
-	space->params[PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP] = 0.5;
-	space->params[PS3DE::SPACE_PARAM_SOLVER_ITERATIONS] = 16;
+	space->params[PS3DE::SPACE_PARAM_CONTACT_RECYCLE_RADIUS] = GLOBAL_GET("physics/3d/solver/contact_recycle_radius");
+	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION] = GLOBAL_GET("physics/3d/solver/contact_max_separation");
+	space->params[PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION] = GLOBAL_GET("physics/3d/solver/contact_max_allowed_penetration");
+	space->params[PS3DE::SPACE_PARAM_CONTACT_DEFAULT_BIAS] = GLOBAL_GET("physics/3d/solver/default_contact_bias");
+	space->params[PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD] = GLOBAL_GET("physics/3d/sleep_threshold_linear");
+	space->params[PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD] = GLOBAL_GET("physics/3d/sleep_threshold_angular");
+	space->params[PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP] = GLOBAL_GET("physics/3d/time_before_sleep");
+	space->params[PS3DE::SPACE_PARAM_SOLVER_ITERATIONS] = GLOBAL_GET("physics/3d/solver/solver_iterations");
 
 	const RID default_area_rid = area_create();
 	PhysXArea3D *default_area = area_owner.get_or_null(default_area_rid);

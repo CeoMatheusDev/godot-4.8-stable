@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_physx_physics_server_3d)
 
 #ifndef PHYSICS_3D_DISABLED
 
+#include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/os/thread.h"
 #include "scene/resources/3d/primitive_meshes.h"
@@ -1809,6 +1810,27 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Closed soft bodies are inflated b
 	// Only the pressure keeps the ball in shape.
 	CHECK(heights[0] < 0.6);
 	CHECK(heights[1] > 0.8);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] New spaces use the project settings") {
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	const Variant old_iterations = settings->get_setting("physics/3d/solver/solver_iterations");
+	const Variant old_threshold = settings->get_setting("physics/3d/sleep_threshold_linear");
+	settings->set_setting("physics/3d/solver/solver_iterations", 24);
+	settings->set_setting("physics/3d/sleep_threshold_linear", 0.5);
+	{
+		TestSpace space{ Vector3() };
+		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS) == real_t(24));
+		RID slow = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		RID fast = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5), Vector3(0, 5, 0));
+		space.set_velocity(slow, Vector3(0.01, 0, 0));
+		space.set_velocity(fast, Vector3(0.55, 0, 0));
+		space.step(120);
+		CHECK(bool(space.server->body_get_state(slow, PS3DE::BODY_STATE_SLEEPING)));
+		CHECK_FALSE(bool(space.server->body_get_state(fast, PS3DE::BODY_STATE_SLEEPING)));
+	}
+	settings->set_setting("physics/3d/solver/solver_iterations", old_iterations);
+	settings->set_setting("physics/3d/sleep_threshold_linear", old_threshold);
 }
 
 } // namespace TestPhysxPhysicsServer3D

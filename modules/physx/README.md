@@ -101,7 +101,8 @@ Godot-side state where the corresponding Godot API exists:
   contact offset and `SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION` to the
   negated shape rest offset. Changing these parameters updates existing shapes.
 - The contact recycle radius and the default contact bias are stored only:
-  PhysX has no direct equivalents. Impacts slower than 1 m/s do not bounce.
+  PhysX has no direct equivalents. The angular sleep threshold and the time
+  before sleep are stored only, too. Impacts slower than 1 m/s do not bounce.
 - Contact forces between bodies ignore the **collision priority**.
 - Joint limit softness/bias/damping and PinJoint bias/damping/impulse clamp
   are stored but not forwarded to PhysX limit springs. Godot's softness values
