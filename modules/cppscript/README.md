@@ -8,7 +8,7 @@
 
 > **Hot-reloadable C++ scripting with Godot editor integration. Targets are built with your own toolchain; see [Limitations](#limitations).**
 
-CppScript is a Godot 4.8 module that registers a complete C++ scripting language (`*.cpp`) and resource format. Scripts are compiled to shared libraries with GCC/Clang, loaded through a versioned C ABI, and fully integrated with the editor: validation, diagnostics, semantic code completion, inspector exports, debugging and one-click export for the host platform (cross-target export is not available yet).
+CppScript is a Godot 4.8 module that registers a complete C++ scripting language (`*.cpp`) and resource format. Scripts are compiled to shared libraries with GCC/Clang, loaded through a versioned C ABI, and fully integrated with the editor: validation, diagnostics, semantic code completion, inspector exports, debugging and one-click export for the host platform (cross-target export cross-compiles with the configured toolchain).
 
 ---
 
@@ -63,7 +63,7 @@ CppScript compiles each script file into an isolated shared library (`*.so` / `*
 | **Diagnostics** | Clang/GCC diagnostics → `ScriptError`/`Warning` with file/line/column; `warnings_as_errors` option |
 | **Completion** | Semantic completion via `ClassDB` (types, members, signals) + lexical fallback |
 | **Debugging** | Native breakpoints (`debug/enable_breakpoints`) and `godot::debug_break()` → Godot debugger |
-| **Cross-Platform** | `target_platform` only adds a define. Libraries are built for the host, so cross-target export is not available yet. |
+| **Cross-Platform** | `target_platform` resolves to a platform family (`auto` = host) and drives the library suffix, shared-library flags, `-DCPPSCRIPT_TARGET_*` define, cache keys and export embedding, so a cross compiler produces libraries that load on the target. |
 | **Build telemetry** | Every compile is timed and recorded: `Tools → Show CppScript Build Log`, plus Debugger monitors |
 | **Toolchain check** | `Tools → Check CppScript Toolchain` runs the configured compiler and checks the runtime headers |
 
@@ -72,7 +72,7 @@ CppScript compiles each script file into an isolated shared library (`*.so` / `*
 ## Requirements
 
 - **Godot 4.8** built from this repository.
-- **Toolchain:** `g++` ≥ 11 or `clang++` ≥ 14 on `PATH` (or absolute path). Cross-target export is not available: scripts are built for the host, and export to another platform is reported as an error (see `cppscript/export/enable_all_targets`).
+- **Toolchain:** `g++` ≥ 11 or `clang++` ≥ 14 on `PATH` (or absolute path). Cross-target export uses the cross compiler configured in `compiler_path` (see the Tool-menu presets); without one, export reports an error instead of embedding a host binary (see `cppscript/export/enable_all_targets`).
 - **OS:** Any desktop OS for editor; any Godot export target for runtime.
 
 ---
@@ -151,7 +151,8 @@ CPPSCRIPT_IMPLEMENT_LIBRARY(Player)
 | `cppscript/hot_reload/enabled` | `true` | Reload live instances. |
 | `cppscript/editor/semantic_completion` | `true` | Use ClassDB for completion. |
 | `cppscript/debug/enable_breakpoints` | `true` | Enable native breakpoints. |
-| `cppscript/export/enable_all_targets` | `true` | When the export target differs from the host, the script is not embedded: `true` reports an error, `false` skips it with a warning. Cross-target libraries are not built yet. |
+| `cppscript/export/enable_all_targets` | `true` | Cross-target exports: `true` cross-compiles with the configured toolchain (erroring if `compiler_path` is not a cross compiler for the target); `false` skips the script with a warning. |
+| `cppscript/runtime/allow_runtime_compile` | `true` | In exported games, scripts without a precompiled `.cppscript.bin` compile at load time when a compiler is available. Set to `false` to require precompiled embeds only. |
 
 Tools menu (`Project → Tools`):
 
@@ -201,7 +202,7 @@ Editor Save → set_source_code() → update_exports() → compile_async()
 
 - Export plugin compiles each `*.cpp` and embeds binary as `*.cpp.cppscript.bin`.
 - Runtime extracts to `user://cppscript_cache/<sha>` (atomic) and loads via `load_precompiled()`. No compiler needed on player.
-- **Host target only:** scripts are compiled for the host. Exporting to another OS is reported as an error (or skipped, see `export/enable_all_targets`). Cross toolchains are not wired up yet.
+- **Cross-compile with a configured toolchain:** exporting to another OS cross-compiles with the compiler in `compiler_path` (Tool-menu presets cover Linux, Windows-MinGW, macOS, Android-NDK and Web-Emscripten). If that compiler is not a cross toolchain for the target, export fails loudly instead of embedding an unloadable host binary; `export/enable_all_targets=false` downgrades cross targets to a warning + skip.
 
 ---
 
@@ -267,12 +268,12 @@ These limits are part of the design or depend on tools that are not in this repo
 
 | Area | Status |
 |------|--------|
-| Cross-target export | Not available. Libraries are built for the host, and the export reports an error for other targets. |
-| Runtime compilation on exported games | Not supported, by design. Exports embed precompiled libraries. Players do not need a compiler, and cannot compile new C++. |
+| Cross-target export | Supported with a configured cross toolchain (Tool-menu presets; export verifies the compiler looks like a cross compiler for the target before embedding). Each target still needs its own compiler/SDK installed on the host. |
+| Runtime compilation on exported games | Supported for scripts shipped as `.cpp` without a precompiled embed: they compile at load time into the `user://` cache when a compiler exists on the end-user machine (`cppscript/runtime/allow_runtime_compile`, default on). Normal exports embed precompiled libraries and need no compiler. |
 | Language server (LSP) | Not built. Completion and diagnostics come from the editor integration. Use `clangd` with a `compile_commands.json` for go-to-definition and refactoring. |
 | Debugger (DAP) | Not built. Breakpoints and `godot::debug_break()` work with `clang++ -g` or `g++ -g` and an external debugger. Stepping is not as integrated as GDScript. |
-| Remote toolchain presets | No visual UI. Set `compiler_path`, `include_path` and `target_platform` in Project Settings. |
-| Compilation for each target | Each target needs its own compiler and SDK on the host. This is not checked ahead of time, except for the compiler version check. |
+| Toolchain presets | Built-in presets in the editor Tool menu (Linux native, Windows MinGW-w64, macOS native, Android NDK, Web Emscripten) set `compiler_path` + `target_platform` and probe the toolchain. No remote/downloaded presets. |
+| Compilation for each target | Each target needs its own compiler and SDK on the host (inherent to cross builds). The export plugin pre-checks that `compiler_path` looks like a cross compiler for the target, and **Check CppScript Toolchain** probes version + headers + resolved target/suffix on demand. |
 | Editor refactoring | Not provided. |
 
 ---
@@ -289,7 +290,9 @@ These limits are part of the design or depend on tools that are not in this repo
 - [x] Toolchain check
 - [ ] LSP server
 - [ ] DAP server (step-through debugging)
-- [ ] Remote toolchain presets UI
+- [x] Toolchain presets UI (built-in presets in the Tool menu; no remote downloads)
+- [x] Cross-compilation for exports with a configured cross toolchain
+- [x] Runtime compilation in exported games (opt-out setting)
 - [ ] Compile-time profiling per translation unit
 
 ---

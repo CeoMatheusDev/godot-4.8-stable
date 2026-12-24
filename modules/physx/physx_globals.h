@@ -51,6 +51,7 @@
 namespace physx {
 class PxFoundation;
 class PxPhysics;
+class PxPvd;
 struct PxCookingParams;
 } // namespace physx
 
@@ -105,3 +106,6 @@ void physx_deinitialize();
 physx::PxFoundation *physx_get_foundation();
 physx::PxPhysics *physx_get_physics();
 const physx::PxCookingParams *physx_get_cooking_params();
+// Non-null only when physics/physx_3d/pvd_enable was set at startup and the
+// connection to the PhysX Visual Debugger application succeeded.
+physx::PxPvd *physx_get_pvd();

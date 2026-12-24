@@ -427,13 +427,21 @@ static void physx_apply_contact_offsets(physx::PxShape *p_shape, const PhysXSpac
 }
 
 // Maps Godot's solver iteration count plus PhysX-specific overrides onto PhysX solver iterations.
-static void physx_apply_solver_iterations(physx::PxRigidDynamic *p_actor, const PhysXSpace3D *p_space) {
+// Per-body overrides (BODY_PARAM_SOLVER_ITERATIONS / BODY_PARAM_SOLVER_VELOCITY_ITERATIONS)
+// win over the space and project defaults; 0 on a body means "inherit".
+static void physx_apply_solver_iterations(physx::PxRigidDynamic *p_actor, const PhysXBody3D *p_body, const PhysXSpace3D *p_space) {
 	int pos_iters = PhysXProjectSettings::solver_position_iterations;
 	int vel_iters = PhysXProjectSettings::solver_velocity_iterations;
 	// Fall back to Godot space param when PhysX settings are at defaults and space param differs.
 	const int space_iters = CLAMP((int)map_get_or(p_space->params, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, real_t(16)), 1, 255);
 	if (pos_iters == 8 && vel_iters == 1 && space_iters != 16) {
 		pos_iters = space_iters;
+	}
+	if (p_body != nullptr && p_body->solver_position_iterations > 0) {
+		pos_iters = p_body->solver_position_iterations;
+	}
+	if (p_body != nullptr && p_body->solver_velocity_iterations > 0) {
+		vel_iters = p_body->solver_velocity_iterations;
 	}
 	pos_iters = CLAMP(pos_iters, 1, 255);
 	vel_iters = CLAMP(vel_iters, 1, 255);
@@ -973,7 +981,7 @@ void PhysXPhysicsServer3D::ensure_body_actor(PhysXBody3D *p_body) {
 	p_body->kinematic_angular_velocity = Vector3();
 	actor_to_body[actor] = p_body;
 	if (p_body->mode != PS3DE::BODY_MODE_STATIC) {
-		physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(actor), p_body->space);
+		physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(actor), p_body, p_body->space);
 	}
 
 	// Set up everything before adding the actor to the scene, so the scene only has to process it once.
@@ -1389,12 +1397,20 @@ void PhysXPhysicsServer3D::ensure_space_scene(PhysXSpace3D *p_space) {
 	}
 	if (PhysXProjectSettings::enable_gpu_dynamics) {
 		// PhysX rejects eENABLE_GPU_DYNAMICS without a CUDA context manager, and createScene() then
-		// fails and leaves the space without a scene. This build is compiled with DISABLE_CUDA_PHYSX,
-		// so GPU dynamics is never available: run on the CPU and say so once.
-		WARN_PRINT_ONCE("PhysX GPU dynamics (physics/physx_3d/enable_gpu_dynamics) is not available in this build. Falling back to CPU dynamics.");
+		// fails and leaves the space without a scene. GPU dynamics needs the CUDA build of PhysX
+		// (nvcc-compiled .cu sources), which this module does not build: run on the CPU and say so once.
+		WARN_PRINT_ONCE("PhysX GPU dynamics (physics/physx_3d/enable_gpu_dynamics) needs a CUDA build of PhysX, which is not compiled in. Falling back to CPU dynamics.");
 	}
 	p_space->scene = physx_get_physics()->createScene(scene_desc);
 	ERR_FAIL_NULL(p_space->scene);
+	if (physx_get_pvd() != nullptr) {
+		physx::PxPvdSceneClient *pvd_client = p_space->scene->getScenePvdClient();
+		if (pvd_client != nullptr) {
+			pvd_client->setScenePvdFlag(physx::PxPvdSceneFlag::eTRANSMIT_CONSTRAINTS, true);
+			pvd_client->setScenePvdFlag(physx::PxPvdSceneFlag::eTRANSMIT_CONTACTS, true);
+			pvd_client->setScenePvdFlag(physx::PxPvdSceneFlag::eTRANSMIT_SCENEQUERIES, true);
+		}
+	}
 	scene_to_space[p_space->scene] = p_space;
 
 	// Actors may already have been requested for this space before the scene existed.
@@ -1471,7 +1487,7 @@ void PhysXPhysicsServer3D::space_set_param(RID p_space, PS3DE::SpaceParameter p_
 	if (p_param == PS3DE::SPACE_PARAM_SOLVER_ITERATIONS) {
 		for (PhysXBody3D *body : space->bodies) {
 			if (body->actor != nullptr && body->mode != PS3DE::BODY_MODE_STATIC) {
-				physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(body->actor), space);
+				physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(body->actor), body, space);
 			}
 		}
 	}
@@ -2203,6 +2219,18 @@ void PhysXPhysicsServer3D::body_set_param(RID p_body, PS3DE::BodyParameter p_par
 		case PS3DE::BODY_PARAM_ANGULAR_DAMP: {
 			body->angular_damp = p_value;
 		} break;
+		case PS3DE::BODY_PARAM_SOLVER_ITERATIONS: {
+			body->solver_position_iterations = CLAMP((int)p_value, 0, 255);
+			if (body->actor != nullptr && body->mode != PS3DE::BODY_MODE_STATIC && body->space != nullptr) {
+				physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(body->actor), body, body->space);
+			}
+		} break;
+		case PS3DE::BODY_PARAM_SOLVER_VELOCITY_ITERATIONS: {
+			body->solver_velocity_iterations = CLAMP((int)p_value, 0, 255);
+			if (body->actor != nullptr && body->mode != PS3DE::BODY_MODE_STATIC && body->space != nullptr) {
+				physx_apply_solver_iterations(static_cast<physx::PxRigidDynamic *>(body->actor), body, body->space);
+			}
+		} break;
 		default: {
 		} break;
 	}
@@ -2242,6 +2270,13 @@ Variant PhysXPhysicsServer3D::body_get_param(RID p_body, PS3DE::BodyParameter p_
 		}
 		case PS3DE::BODY_PARAM_ANGULAR_DAMP: {
 			return body->angular_damp;
+		}
+		case PS3DE::BODY_PARAM_SOLVER_ITERATIONS: {
+			// Report the effective count: the per-body override, or the project default it inherits.
+			return body->solver_position_iterations > 0 ? Variant(body->solver_position_iterations) : Variant(PhysXProjectSettings::solver_position_iterations);
+		}
+		case PS3DE::BODY_PARAM_SOLVER_VELOCITY_ITERATIONS: {
+			return body->solver_velocity_iterations > 0 ? Variant(body->solver_velocity_iterations) : Variant(PhysXProjectSettings::solver_velocity_iterations);
 		}
 		default: {
 			return Variant();
@@ -4188,6 +4223,7 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 	physx::PxSimulationStatistics statistics;
 	p_space->scene->getSimulationStatistics(statistics);
 	p_space->contact_pairs_last_step = (int)statistics.nbDiscreteContactPairsTotal;
+	p_space->active_transforms_last_step = (int)(statistics.nbActiveDynamicBodies + statistics.nbActiveKinematicBodies);
 
 	collect_active_bodies(p_space);
 
@@ -4255,6 +4291,11 @@ void PhysXPhysicsServer3D::step(real_t p_step) {
 	// Cache debug counters here: monitors may be sampled while the physics thread is stepping.
 	monitor_active_bodies.set(get_process_info(PS3DE::INFO_ACTIVE_OBJECTS));
 	monitor_collision_pairs.set(get_process_info(PS3DE::INFO_COLLISION_PAIRS));
+	int active_transforms = 0;
+	for (PhysXSpace3D *space : active_spaces) {
+		active_transforms += space->active_transforms_last_step;
+	}
+	monitor_active_transforms.set(active_transforms);
 	stepping = false;
 }
 
@@ -4266,6 +4307,7 @@ void PhysXPhysicsServer3D::_register_debug_monitors() {
 	}
 	performance->add_custom_monitor("physx_3d/active_bodies", callable_mp_static(&PhysXPhysicsServer3D::_monitor_active_bodies), Vector<Variant>());
 	performance->add_custom_monitor("physx_3d/collision_pairs", callable_mp_static(&PhysXPhysicsServer3D::_monitor_collision_pairs), Vector<Variant>());
+	performance->add_custom_monitor("physx_3d/active_transforms", callable_mp_static(&PhysXPhysicsServer3D::_monitor_active_transforms), Vector<Variant>());
 	monitors_registered = true;
 }
 
@@ -4276,6 +4318,7 @@ void PhysXPhysicsServer3D::_unregister_debug_monitors() {
 	}
 	performance->remove_custom_monitor("physx_3d/active_bodies");
 	performance->remove_custom_monitor("physx_3d/collision_pairs");
+	performance->remove_custom_monitor("physx_3d/active_transforms");
 	monitors_registered = false;
 }
 
@@ -4287,6 +4330,11 @@ double PhysXPhysicsServer3D::_monitor_active_bodies() {
 double PhysXPhysicsServer3D::_monitor_collision_pairs() {
 	const PhysXPhysicsServer3D *server = singleton;
 	return server != nullptr ? (double)server->monitor_collision_pairs.get() : 0.0;
+}
+
+double PhysXPhysicsServer3D::_monitor_active_transforms() {
+	const PhysXPhysicsServer3D *server = singleton;
+	return server != nullptr ? (double)server->monitor_active_transforms.get() : 0.0;
 }
 
 void PhysXSimulationEventCallback::onContact(const physx::PxContactPairHeader &p_pair_header, const physx::PxContactPair *p_pairs, physx::PxU32 p_nb_pairs) {

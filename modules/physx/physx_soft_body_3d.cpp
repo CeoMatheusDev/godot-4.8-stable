@@ -36,6 +36,7 @@
 #include "physx_project_settings.h"
 
 #include "core/math/geometry_3d.h"
+#include "core/templates/hash_map.h"
 #include "servers/physics_3d/physics_server_3d_rendering_server_handler.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -613,7 +614,12 @@ void PhysXSoftBody3D::solve_links() {
 
 void PhysXSoftBody3D::solve_self_contacts() {
 	// Lightweight PBD self-collision: repulsive spring between nearby non-linked nodes.
+	// A uniform spatial hash (cell size = collision margin) replaces the old all-pairs
+	// scan, so the broadphase is near-linear instead of O(n^2).
 	const real_t self_margin = COLLISION_MARGIN * 0.5;
+	if (self_margin <= CMP_EPSILON2) {
+		return;
+	}
 	const real_t self_margin_sq = self_margin * self_margin;
 	// Linked pairs are looked up in a set built once per solve, so each candidate pair costs O(1)
 	// instead of a scan over all links.
@@ -624,27 +630,83 @@ void PhysXSoftBody3D::solve_self_contacts() {
 		const uint32_t hi = MAX(link.nodes[0], link.nodes[1]);
 		linked_pairs.insert((uint64_t)lo << 32 | hi);
 	}
+
+	struct CellKey {
+		int32_t x = 0;
+		int32_t y = 0;
+		int32_t z = 0;
+		bool operator==(const CellKey &p_other) const {
+			return x == p_other.x && y == p_other.y && z == p_other.z;
+		}
+	};
+	struct CellKeyHasher {
+		static _FORCE_INLINE_ uint32_t hash(const CellKey &p_cell) {
+			uint32_t h = hash_murmur3_one_32((uint32_t)p_cell.x);
+			h = hash_murmur3_one_32((uint32_t)p_cell.y, h);
+			h = hash_murmur3_one_32((uint32_t)p_cell.z, h);
+			return hash_fmix32(h);
+		}
+	};
+	const auto cell_of = [self_margin](const Vector3 &p_position) {
+		return CellKey{
+			(int32_t)Math::floor(p_position.x / self_margin),
+			(int32_t)Math::floor(p_position.y / self_margin),
+			(int32_t)Math::floor(p_position.z / self_margin),
+		};
+	};
+
+	// Bucket node indices by the cell they occupy at the start of the solve.
+	// Corrections applied below are smaller than one cell, so the buckets stay valid.
+	HashMap<CellKey, LocalVector<uint32_t>, CellKeyHasher> grid;
+	grid.reserve(nodes.size() * 2);
 	for (uint32_t i = 0; i < nodes.size(); i++) {
-		for (uint32_t j = i + 1; j < nodes.size(); j++) {
-			// Skip linked nodes (already constrained) and pinned-pinned pairs.
-			if (linked_pairs.has((uint64_t)i << 32 | j)) {
-				continue;
+		const CellKey cell = cell_of(nodes[i].position);
+		LocalVector<uint32_t> *bucket = grid.getptr(cell);
+		if (bucket == nullptr) {
+			grid.insert(cell, LocalVector<uint32_t>());
+			bucket = grid.getptr(cell);
+		}
+		bucket->push_back(i);
+	}
+
+	for (uint32_t i = 0; i < nodes.size(); i++) {
+		const CellKey center = cell_of(nodes[i].position);
+		// Two nodes closer than the margin always share a cell or sit in
+		// directly adjacent cells, so the 27-cell neighborhood is exhaustive.
+		for (int32_t dx = -1; dx <= 1; dx++) {
+			for (int32_t dy = -1; dy <= 1; dy++) {
+				for (int32_t dz = -1; dz <= 1; dz++) {
+					const LocalVector<uint32_t> *bucket = grid.getptr(CellKey{ center.x + dx, center.y + dy, center.z + dz });
+					if (bucket == nullptr) {
+						continue;
+					}
+					for (const uint32_t j : *bucket) {
+						// Each unordered pair is processed once, from the lower index.
+						if (j <= i) {
+							continue;
+						}
+						// Skip linked nodes (already constrained) and pinned-pinned pairs.
+						if (linked_pairs.has((uint64_t)i << 32 | j)) {
+							continue;
+						}
+						const real_t inv_mass = nodes[i].inverse_mass + nodes[j].inverse_mass;
+						if (inv_mass <= CMP_EPSILON2) {
+							continue;
+						}
+						const Vector3 delta = nodes[j].position - nodes[i].position;
+						const real_t dist_sq = delta.length_squared();
+						if (dist_sq >= self_margin_sq || dist_sq <= CMP_EPSILON2) {
+							continue;
+						}
+						const real_t dist = Math::sqrt(dist_sq);
+						const Vector3 dir = delta / dist;
+						const real_t overlap = self_margin - dist;
+						const Vector3 correction = dir * (overlap / inv_mass * 0.5);
+						nodes[i].position -= correction * nodes[i].inverse_mass;
+						nodes[j].position += correction * nodes[j].inverse_mass;
+					}
+				}
 			}
-			const real_t inv_mass = nodes[i].inverse_mass + nodes[j].inverse_mass;
-			if (inv_mass <= CMP_EPSILON2) {
-				continue;
-			}
-			const Vector3 delta = nodes[j].position - nodes[i].position;
-			const real_t dist_sq = delta.length_squared();
-			if (dist_sq >= self_margin_sq || dist_sq <= CMP_EPSILON2) {
-				continue;
-			}
-			const real_t dist = Math::sqrt(dist_sq);
-			const Vector3 dir = delta / dist;
-			const real_t overlap = self_margin - dist;
-			const Vector3 correction = dir * (overlap / inv_mass * 0.5);
-			nodes[i].position -= correction * nodes[i].inverse_mass;
-			nodes[j].position += correction * nodes[j].inverse_mass;
 		}
 	}
 }

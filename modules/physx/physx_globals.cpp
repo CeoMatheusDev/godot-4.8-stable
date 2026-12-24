@@ -31,14 +31,22 @@
 #include "physx_globals.h"
 
 #include "cooking/PxCooking.h"
+#include "extensions/PxExtensionsAPI.h"
+#include "pvd/PxPvd.h"
+#include "pvd/PxPvdTransport.h"
+
+#include "physx_project_settings.h"
 
 #include "core/error/error_macros.h"
+#include "core/string/print_string.h"
+#include "core/variant/variant.h"
 
 static physx::PxDefaultAllocator physx_allocator;
 static physx::PxDefaultErrorCallback physx_error_callback;
 static physx::PxFoundation *physx_foundation = nullptr;
 static physx::PxPhysics *physx_physics = nullptr;
 static physx::PxCookingParams *physx_cooking_params = nullptr;
+static physx::PxPvd *physx_pvd = nullptr;
 
 bool physx_initialize() {
 	if (physx_foundation != nullptr) {
@@ -48,11 +56,45 @@ bool physx_initialize() {
 	physx_foundation = PxCreateFoundation(PX_PHYSICS_VERSION, physx_allocator, physx_error_callback);
 	ERR_FAIL_NULL_V_MSG(physx_foundation, false, "Failed to create PhysX foundation.");
 
-	physx_physics = PxCreatePhysics(PX_PHYSICS_VERSION, *physx_foundation, physx::PxTolerancesScale(), false, nullptr);
+	// Optional PhysX Visual Debugger connection. The PVD application must be
+	// listening before startup; a failed connection simply disables debugging
+	// and never blocks physics.
+	if (PhysXProjectSettings::pvd_enable) {
+		physx_pvd = PxCreatePvd(*physx_foundation);
+		physx::PxPvdTransport *transport = nullptr;
+		if (physx_pvd != nullptr) {
+			transport = physx::PxDefaultPvdSocketTransportCreate(
+					PhysXProjectSettings::pvd_host.utf8().get_data(),
+					PhysXProjectSettings::pvd_port,
+					(unsigned int)PhysXProjectSettings::pvd_timeout_ms);
+		}
+		if (physx_pvd == nullptr || transport == nullptr || !physx_pvd->connect(*transport, physx::PxPvdInstrumentationFlag::eALL)) {
+			if (transport != nullptr) {
+				transport->release();
+			}
+			if (physx_pvd != nullptr) {
+				physx_pvd->release();
+				physx_pvd = nullptr;
+			}
+		} else {
+			print_line(vformat("PhysX: connected to the Visual Debugger at %s:%d.", PhysXProjectSettings::pvd_host, PhysXProjectSettings::pvd_port));
+		}
+	}
+
+	physx_physics = PxCreatePhysics(PX_PHYSICS_VERSION, *physx_foundation, physx::PxTolerancesScale(), false, physx_pvd);
 	if (physx_physics == nullptr) {
+		if (physx_pvd != nullptr) {
+			physx_pvd->release();
+			physx_pvd = nullptr;
+		}
 		physx_foundation->release();
 		physx_foundation = nullptr;
 		ERR_FAIL_V_MSG(false, "Failed to create PhysX physics object.");
+	}
+
+	if (physx_pvd != nullptr) {
+		// Registers joint/actor metadata so PVD can serialize them.
+		PxInitExtensions(*physx_physics, physx_pvd);
 	}
 
 	physx_cooking_params = memnew(physx::PxCookingParams(physx::PxTolerancesScale()));
@@ -66,9 +108,22 @@ void physx_deinitialize() {
 		physx_cooking_params = nullptr;
 	}
 
+	if (physx_pvd != nullptr) {
+		PxCloseExtensions();
+	}
+
 	if (physx_physics != nullptr) {
 		physx_physics->release();
 		physx_physics = nullptr;
+	}
+
+	if (physx_pvd != nullptr) {
+		physx::PxPvdTransport *transport = physx_pvd->getTransport();
+		physx_pvd->release();
+		physx_pvd = nullptr;
+		if (transport != nullptr) {
+			transport->release();
+		}
 	}
 
 	if (physx_foundation != nullptr) {
@@ -87,4 +142,8 @@ physx::PxPhysics *physx_get_physics() {
 
 const physx::PxCookingParams *physx_get_cooking_params() {
 	return physx_cooking_params;
+}
+
+physx::PxPvd *physx_get_pvd() {
+	return physx_pvd;
 }

@@ -34,6 +34,7 @@
 #include "cppscript_language.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/io/file_access.h"
 #include "core/object/script_language.h"
 
@@ -59,6 +60,21 @@ Ref<Resource> ResourceFormatLoaderCppScript::load(const String &p_path, const St
 			return Ref<Resource>();
 		}
 	} else {
+		// No precompiled .cppscript.bin beside the source: compile at load time.
+		// This works in exported games too (the compiled library goes to the
+		// user:// cache) as long as a compiler is available on the machine;
+		// cppscript/runtime/allow_runtime_compile turns it off explicitly.
+		bool allow_runtime_compile = true;
+		if (ProjectSettings::get_singleton()->has_setting("cppscript/runtime/allow_runtime_compile")) {
+			allow_runtime_compile = (bool)ProjectSettings::get_singleton()->get_setting("cppscript/runtime/allow_runtime_compile", true);
+		}
+		if (!Engine::get_singleton()->is_editor_hint() && !allow_runtime_compile) {
+			ERR_PRINT(vformat("CppScript: '%s' has no precompiled library and runtime compilation is disabled ('cppscript/runtime/allow_runtime_compile').", load_path));
+			if (r_error != nullptr) {
+				*r_error = ERR_CANT_OPEN;
+			}
+			return Ref<Resource>();
+		}
 		script->reload(false);
 	}
 	if (r_error) {

@@ -82,7 +82,7 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 - Custom **CPU Position-Based Solver** (`physx_soft_body_3d.cpp`) with optional self-collision.
 - Stretch/bend links, pressure, damping, pinned points, forces/impulses, area gravity & wind.
 - Contacts with **all** static/kinematic/rigid shapes (friction + impulses both directions); ray hits supported.
-- **Self-collision** and **inter-soft collisions** are opt-in with `physics/physx_3d/enable_soft_body_self_collision = true` (distance-based PBD repulsion). The check compares every pair of nodes on each solver iteration (linked pairs are skipped through a set built once per solve). It is off by default and costs the most on large soft bodies.
+- **Self-collision** and **inter-soft collisions** use distance-based PBD repulsion and are on by default (`physics/physx_3d/enable_soft_body_self_collision`). A uniform spatial hash (cell size = collision margin) provides the broadphase, so cost grows near-linearly with node count instead of quadratically; linked pairs are skipped through a set built once per solve. Disable the setting to opt out on very large soft bodies.
 - Face-based collisions and drag now applied (previously stored only).
 
 ### Vehicles, Articulations & Character Bodies
@@ -136,17 +136,18 @@ PhysX SDK 5.13 (static libs, optional GPU)
 ## Performance
 
 - Dispatcher threads are configurable (`-1` = auto). The dispatcher is created at server init, so changing it needs a restart.
-- `solver_position_iterations` and `solver_velocity_iterations` are configurable; defaults `8` / `1`.
+- `solver_position_iterations` and `solver_velocity_iterations` are configurable; defaults `8` / `1`. Per-body overrides are available through `PhysicsServer3D.BODY_PARAM_SOLVER_ITERATIONS` / `BODY_PARAM_SOLVER_VELOCITY_ITERATIONS` (`0` = inherit the space/project defaults; `body_get_param` reports the effective count).
 - No benchmark numbers are published for this build. Measure with the monitors below on your own scenes.
 
 ### Debug monitors
 
-While the editor runs, PhysX exposes two custom monitors in **Debugger → Monitors** (Custom Monitors):
+While the editor runs, PhysX exposes three custom monitors in **Debugger → Monitors** (Custom Monitors):
 
 | Monitor | Meaning |
 |---------|---------|
 | `physx_3d/active_bodies` | Awake bodies in active spaces (counted at the end of each step). |
 | `physx_3d/collision_pairs` | Contact pairs reported in the last step. |
+| `physx_3d/active_transforms` | Active dynamic + kinematic bodies reported by the PhysX simulation statistics of the last step. |
 
 There is no dedicated PhysX debug panel. Contacts, sleep state and collision shapes are visible through these monitors and Godot's existing "Visible Collision Shapes" debug option.
 
@@ -164,7 +165,7 @@ scons platform=ios target=template_release
 scons platform=web target=template_release  # Dummy 3D fallback (PhysX not built for web)
 ```
 
-- GPU/CUDA, PVD and OmniPVD sources are vendored but not built (`DISABLE_CUDA_PHYSX`, `PX_SUPPORT_PVD=0`, `PX_SUPPORT_OMNI_PVD=0`). Enabling GPU dynamics logs a warning and falls back to the CPU.
+- The PVD runtime is built (`PX_SUPPORT_PVD=1`) and connects to a PhysX Visual Debugger application when `physics/physx_3d/pvd_enable` is set. GPU/CUDA and OmniPVD sources stay out (`DISABLE_CUDA_PHYSX`, `PX_SUPPORT_OMNI_PVD=0`): enabling GPU dynamics logs a warning and falls back to the CPU. The Vehicle SDK also stays out — see Limitations.
 - `physics/physx_3d/dispatcher_threads` requires restart (dispatcher created at server init).
 
 ---
@@ -192,8 +193,12 @@ No code changes — select backend in `Project Settings → Physics → 3D → P
 | `physics/physx_3d/contact_recycle_radius` | `0.0` | Mapped to PhysX `frictionCorrelationDistance` (PhysX 5.x has no contact correlation distance). |
 | `physics/physx_3d/sleep_angular_threshold` | `0.0` | Angular velocity threshold for sleep. |
 | `physics/physx_3d/sleep_time_before_sleep` | `0.5` | Time before sleep. |
-| `physics/physx_3d/enable_soft_body_self_collision` | `false` | Enable self and inter-soft collisions. |
-| `physics/physx_3d/enable_gpu_dynamics` | `false` | Requests GPU dynamics. Not available in this build: logs a warning and runs on the CPU. |
+| `physics/physx_3d/enable_soft_body_self_collision` | `true` | Enable self and inter-soft collisions (spatial-hash broadphase). |
+| `physics/physx_3d/enable_gpu_dynamics` | `false` | Requests GPU dynamics. Needs a CUDA build of PhysX (not compiled in): logs a warning and runs on the CPU. |
+| `physics/physx_3d/pvd_enable` | `false` | Connect to the PhysX Visual Debugger (PVD) at startup. Requires the PVD application listening on `pvd_host:pvd_port`; takes effect on restart. |
+| `physics/physx_3d/pvd_host` | `127.0.0.1` | PVD host to connect to. |
+| `physics/physx_3d/pvd_port` | `5425` | PVD port (OmniPVD/PVD default). |
+| `physics/physx_3d/pvd_timeout_ms` | `100` | Connection timeout in milliseconds. |
 | `physics/3d/contact_max_separation` | `0.02` | → shape contact offset. |
 | `physics/3d/contact_max_allowed_penetration` | `0.0` | → negated rest offset. |
 
@@ -208,7 +213,7 @@ scons platform=linuxbsd target=editor tests=yes
 ./bin/godot.linuxbsd.editor.x86_64 --test --tc="*Physx*"
 ```
 
-Suite covers: non-uniform scale, heightfield holes, `test_motion` separation, soft-body PBD (drape, pinning, forces, pressure), joint limits, deferred area callbacks, the GPU fallback and the debug monitors. Self-collision has no test yet. Vehicles and articulations are not exposed, so they are not tested.
+Suite covers: non-uniform scale, heightfield holes, `test_motion` separation, soft-body PBD (drape, pinning, forces, pressure), joint limits, deferred area callbacks, per-body solver iteration overrides, the GPU fallback and the debug monitors. Soft-body self-collision (spatial hash) has no dedicated test yet. Vehicles and articulations are not exposed, so they are not tested.
 
 ---
 
@@ -219,15 +224,14 @@ These are the gaps in this build. Each one is either a missing build or a missin
 | Area | Status |
 |------|--------|
 | GPU dynamics | Not available. The build has no CUDA context (`DISABLE_CUDA_PHYSX`). The setting falls back to the CPU with a warning. |
-| PVD / OmniPVD | Not built (`PX_SUPPORT_PVD=0`). No live PhysX debugger connection. |
+| PVD / OmniPVD | PVD is built and connects to the PhysX Visual Debugger over a socket (`physics/physx_3d/pvd_*`, at startup). OmniPVD sampling is not built (`PX_SUPPORT_OMNI_PVD=0`). |
 | WebAssembly / Web export | PhysX is not compiled for web. The web target uses the Dummy 3D backend. |
 | Articulations | `PxArticulationReducedCoordinate` is not used. Godot's API has no articulation type to map it to. |
 | Native character controller | No `PxController` integration. `CharacterBody3D` uses `test_motion`. |
-| PhysX vehicle SDK | Not compiled. `VehicleBody3D` runs on Godot's raycast-wheel model. |
-| Soft-body self-collision | Opt-in. Pair checks grow with the square of the node count (no spatial hash yet); off by default. |
-| Debug UI | Two custom monitors only. No contact, sleep or vehicle panel. |
-| Per-body solver settings | Solver iterations are global project settings only. |
-| Tests | Not executed in the environment where this README was updated. Run the suite before relying on a change. |
+| PhysX vehicle SDK | Not compiled: the vendored SDK snapshot is missing the steering submodule entirely (`include/vehicle/steering/` does not exist, while public headers include it), so the Vehicle API cannot build. `VehicleBody3D` runs on Godot's raycast-wheel model. Dropping in the missing upstream steering files and removing `PX_PHYSICS_NO_VEHICLE_API` from `SCsub` re-enables it. |
+| Soft-body self-collision | Spatial-hash broadphase (near-linear in node count), on by default. Opt out with `physics/physx_3d/enable_soft_body_self_collision = false`. |
+| Debug UI | Three custom monitors (active bodies, collision pairs, active transforms). No contact, sleep or vehicle panel. `INFO_ISLAND_COUNT` stays 0: PhysX does not expose solver islands. |
+| Tests | Module objects are compile-checked with SCons (`scons platform=linuxbsd target=editor <objects>`) when this changed. Run the full suite above before relying on a change. |
 
 ---
 
@@ -239,11 +243,11 @@ These are the gaps in this build. Each one is either a missing build or a missin
 - [x] Debug monitors for active bodies and collision pairs.
 - [ ] Build PhysX for WebAssembly (single-threaded first).
 - [ ] Build the CUDA context and GPU dynamics path, with a runtime check and CPU fallback.
-- [ ] Expose a PVD / OmniPVD connection setting.
+- [x] Expose a PVD connection setting (`physics/physx_3d/pvd_*`). OmniPVD remains unbuilt.
 - [ ] Expose articulations through a Godot-side API.
 - [ ] Native `PxController` path for `CharacterBody3D`, behind a setting.
-- [ ] Spatial hashing for soft-body self-collision.
-- [ ] Per-body solver iteration overrides.
+- [x] Spatial hashing for soft-body self-collision.
+- [x] Per-body solver iteration overrides (`BODY_PARAM_SOLVER_ITERATIONS` / `BODY_PARAM_SOLVER_VELOCITY_ITERATIONS`).
 
 ---
 

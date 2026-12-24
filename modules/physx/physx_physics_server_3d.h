@@ -178,6 +178,9 @@ struct PhysXBody3D {
 
 	bool continuous_cd = false;
 	uint32_t axis_locks = 0;
+	// Per-body solver iteration overrides; 0 means "inherit space/project defaults".
+	int solver_position_iterations = 0;
+	int solver_velocity_iterations = 0;
 
 	Vector3 constant_force;
 	Vector3 constant_torque;
@@ -277,6 +280,7 @@ struct PhysXSpace3D {
 	int debug_max_contacts = 0;
 	Vector<Vector3> debug_contacts;
 	int contact_pairs_last_step = 0;
+	int active_transforms_last_step = 0;
 	// Kinematic bodies with a transform that the scene does not know about yet.
 	HashSet<PhysXBody3D *> pending_kinematics;
 	// Kinematic bodies that were moved by the last step.
@@ -361,11 +365,13 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	// Debug counters, refreshed at the end of step() and read by the Performance monitors.
 	SafeNumeric<int> monitor_active_bodies;
 	SafeNumeric<int> monitor_collision_pairs;
+	SafeNumeric<int> monitor_active_transforms;
 	bool monitors_registered = false;
 	void _register_debug_monitors();
 	void _unregister_debug_monitors();
 	static double _monitor_active_bodies();
 	static double _monitor_collision_pairs();
+	static double _monitor_active_transforms();
 
 	mutable RID_PtrOwner<PhysXSpace3D, true> space_owner;
 	mutable RID_PtrOwner<PhysXArea3D, true> area_owner;

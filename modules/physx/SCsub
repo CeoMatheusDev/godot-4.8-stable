@@ -8,16 +8,21 @@ env_physx = env_modules.Clone()
 
 # PhysX SDK (thirdparty/physx/physx, SDK 5.13) is built from source, mirroring
 # NVIDIA's own Linux CMake configuration (source/compiler/cmake/linux):
-# static libs, no CUDA/GPU projects, no PVD support.
+# static libs, no CUDA/GPU projects (those need nvcc; see physx_globals.cpp),
+# but WITH the PVD runtime built in.
 physx_dir = "#thirdparty/physx/physx/"
 
 env_physx.Prepend(CPPPATH=["#thirdparty/physx/physx/include"])
 env_physx.Append(
     CPPDEFINES=[
         "DISABLE_CUDA_PHYSX",
+        # The vendored SDK is missing the vehicle steering submodule
+        # (include/vehicle/steering/ and its .cpp), which its own public
+        # headers include, so the Vehicle API cannot compile yet. Adding the
+        # missing upstream files + removing this define re-enables it.
         "PX_PHYSICS_NO_VEHICLE_API",
         "PX_PHYSX_STATIC_LIB",
-        "PX_SUPPORT_PVD=0",
+        "PX_SUPPORT_PVD=1",
         "PX_SUPPORT_OMNI_PVD=0",
         "PX_PUBLIC_RELEASE=0",
     ]
@@ -28,9 +33,9 @@ else:
     env_physx.Append(CPPDEFINES=["NDEBUG"])
 
 # Thirdparty source files (extracted from PhysX's CMakeLists for Linux).
-# GPU (CUDA), PVD and OmniPVD sources are intentionally not built; this
-# backend only uses the CPU-only PhysX API (the corresponding PhysX sources
-# remain available in thirdparty/physx for future opt-in).
+# The CPU simulation core plus the PVD runtime are built. The CUDA/GPU sources
+# stay out (.cu files requiring nvcc and a CUDA context manager), and so does
+# the Vehicle SDK: the vendored copy is incomplete (missing steering module).
 thirdparty_sources = [
     "source/common/src/CmCollection.cpp",
     "source/common/src/CmPtrTable.cpp",
@@ -486,6 +491,19 @@ thirdparty_sources += [
     "source/simulationcontroller/src/ScTriggerInteraction.cpp",
     "source/simulationcontroller/src/ScVisualize.cpp",
     "source/task/src/TaskManager.cpp",
+    # PhysX Visual Debugger (PVD) runtime: lets the editor attach to a live
+    # PVD application over a socket (see physics/physx_3d/pvd_* settings).
+    "source/pvd/src/PxProfileEventImpl.cpp",
+    "source/pvd/src/PxPvd.cpp",
+    "source/pvd/src/PxPvdDataStream.cpp",
+    "source/pvd/src/PxPvdDefaultFileTransport.cpp",
+    "source/pvd/src/PxPvdDefaultSocketTransport.cpp",
+    "source/pvd/src/PxPvdImpl.cpp",
+    "source/pvd/src/PxPvdMemClient.cpp",
+    "source/pvd/src/PxPvdObjectModelMetaData.cpp",
+    "source/pvd/src/PxPvdObjectRegistrar.cpp",
+    "source/pvd/src/PxPvdProfileZoneClient.cpp",
+    "source/pvd/src/PxPvdUserRenderer.cpp",
 ]
 thirdparty_sources = [physx_dir + file for file in thirdparty_sources]
 

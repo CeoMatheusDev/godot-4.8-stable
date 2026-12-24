@@ -124,10 +124,20 @@ struct CppScriptBuildStats {
 };
 
 class CppScriptCompiler {
-	static CppScriptCompileResult _compile_uncached(const String &p_source, const String &p_script_path, bool p_force);
+	static CppScriptCompileResult _compile_uncached(const String &p_source, const String &p_script_path, bool p_force, const String &p_target_override);
 
 public:
-	static CppScriptCompileResult compile(const String &p_source, const String &p_script_path, bool p_force = false);
+	static CppScriptCompileResult compile(const String &p_source, const String &p_script_path, bool p_force = false, const String &p_target_override = String());
+	// Compiles for an explicit target platform family (linux/windows/macos/android/ios/web),
+	// bypassing the cppscript/compiler/target_platform setting. Used by the export plugin
+	// to cross-compile with the toolchain configured in the project settings.
+	static CppScriptCompileResult compile_for_target(const String &p_source, const String &p_script_path, const String &p_target_platform);
+	// The effective compile target: the cppscript/compiler/target_platform setting, with
+	// "auto"/empty resolved to the host platform family.
+	static String resolve_target_platform();
+	// Runs the configured compiler with --version and checks the runtime headers.
+	// On success r_info receives a human-readable summary for the target.
+	static bool probe_toolchain(const String &p_target, String *r_info = nullptr, String *r_error = nullptr);
 	// Build telemetry: every compile() request is timed and kept in a bounded history.
 	static CppScriptBuildStats get_build_stats();
 	static Vector<CppScriptBuildRecord> get_build_history();
@@ -142,4 +152,5 @@ public:
 	static CppScriptMetadata parse_source_metadata(const String &p_source);
 	static void parse_diagnostics(const String &p_output, const String &p_source_path, Vector<CppScriptDiagnostic> *r_diagnostics);
 	static String library_suffix();
+	static String library_suffix_for_target(const String &p_target);
 };

@@ -48,8 +48,14 @@ void PhysXProjectSettings::register_settings() {
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_angular_threshold", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
 	GLOBAL_DEF("physics/physx_3d/sleep_time_before_sleep", 0.5);
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_time_before_sleep", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
-	GLOBAL_DEF("physics/physx_3d/enable_soft_body_self_collision", false);
+	GLOBAL_DEF("physics/physx_3d/enable_soft_body_self_collision", true);
 	GLOBAL_DEF("physics/physx_3d/enable_gpu_dynamics", false);
+	GLOBAL_DEF("physics/physx_3d/pvd_enable", false);
+	GLOBAL_DEF("physics/physx_3d/pvd_host", "127.0.0.1");
+	GLOBAL_DEF("physics/physx_3d/pvd_port", 5425);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::INT, "physics/physx_3d/pvd_port", PROPERTY_HINT_RANGE, "1,65535,1"));
+	GLOBAL_DEF("physics/physx_3d/pvd_timeout_ms", 100);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::INT, "physics/physx_3d/pvd_timeout_ms", PROPERTY_HINT_RANGE, "0,10000,1,or_greater"));
 
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp_static(&PhysXProjectSettings::read_settings));
 	read_settings();
@@ -65,4 +71,8 @@ void PhysXProjectSettings::read_settings() {
 	sleep_time_before_sleep = GLOBAL_GET("physics/physx_3d/sleep_time_before_sleep");
 	enable_soft_body_self_collision = GLOBAL_GET("physics/physx_3d/enable_soft_body_self_collision");
 	enable_gpu_dynamics = GLOBAL_GET("physics/physx_3d/enable_gpu_dynamics");
+	pvd_enable = GLOBAL_GET("physics/physx_3d/pvd_enable");
+	pvd_host = GLOBAL_GET("physics/physx_3d/pvd_host");
+	pvd_port = GLOBAL_GET("physics/physx_3d/pvd_port");
+	pvd_timeout_ms = GLOBAL_GET("physics/physx_3d/pvd_timeout_ms");
 }

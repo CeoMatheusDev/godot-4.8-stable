@@ -169,6 +169,41 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Bodies fall under gravity") {
 	server->free_rid(space);
 }
 
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Per-body solver iteration overrides round-trip and inherit by default") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+
+	RID body = server->body_create();
+	server->body_set_space(body, space);
+	server->body_set_mode(body, PS3DE::BODY_MODE_RIGID);
+
+	const int default_pos = PhysXProjectSettings::solver_position_iterations;
+	const int default_vel = PhysXProjectSettings::solver_velocity_iterations;
+
+	// 0 means "inherit the space/project defaults", which body_get_param
+	// reports as the effective counts.
+	CHECK((int)server->body_get_param(body, PS3DE::BODY_PARAM_SOLVER_ITERATIONS) == default_pos);
+	CHECK((int)server->body_get_param(body, PS3DE::BODY_PARAM_SOLVER_VELOCITY_ITERATIONS) == default_vel);
+
+	server->body_set_param(body, PS3DE::BODY_PARAM_SOLVER_ITERATIONS, 24);
+	server->body_set_param(body, PS3DE::BODY_PARAM_SOLVER_VELOCITY_ITERATIONS, 3);
+	CHECK((int)server->body_get_param(body, PS3DE::BODY_PARAM_SOLVER_ITERATIONS) == 24);
+	CHECK((int)server->body_get_param(body, PS3DE::BODY_PARAM_SOLVER_VELOCITY_ITERATIONS) == 3);
+
+	// Back to inherited values.
+	server->body_set_param(body, PS3DE::BODY_PARAM_SOLVER_ITERATIONS, 0);
+	server->body_set_param(body, PS3DE::BODY_PARAM_SOLVER_VELOCITY_ITERATIONS, 0);
+	CHECK((int)server->body_get_param(body, PS3DE::BODY_PARAM_SOLVER_ITERATIONS) == default_pos);
+	CHECK((int)server->body_get_param(body, PS3DE::BODY_PARAM_SOLVER_VELOCITY_ITERATIONS) == default_vel);
+
+	server->free_rid(body);
+	server->free_rid(space);
+}
+
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shared shape updates rebuild every attached actor") {
 	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
 	REQUIRE(server != nullptr);
