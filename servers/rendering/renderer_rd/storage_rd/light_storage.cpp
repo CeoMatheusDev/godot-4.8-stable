@@ -39,6 +39,15 @@
 
 using namespace RendererRD;
 
+static int _get_max_shadow_atlas_size() {
+	const uint64_t device_limit = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURE_SIZE_2D);
+	uint64_t max_power_of_two = 1;
+	while (max_power_of_two <= device_limit / 2) {
+		max_power_of_two <<= 1;
+	}
+	return int(max_power_of_two);
+}
+
 LightStorage *LightStorage::singleton = nullptr;
 
 LightStorage *LightStorage::get_singleton() {
@@ -51,6 +60,11 @@ LightStorage::LightStorage() {
 	TextureStorage *texture_storage = TextureStorage::get_singleton();
 
 	directional_shadow.size = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/size");
+	const int max_shadow_atlas_size = _get_max_shadow_atlas_size();
+	if (directional_shadow.size > max_shadow_atlas_size) {
+		WARN_PRINT_ONCE(vformat("Configured directional shadow atlas size (%d) exceeds the RenderingDevice texture limit; clamping to %d.", directional_shadow.size, max_shadow_atlas_size));
+		directional_shadow.size = max_shadow_atlas_size;
+	}
 	directional_shadow.use_16_bits = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/16_bits");
 
 	using_lightmap_array = true; // high end
@@ -2402,7 +2416,13 @@ void LightStorage::shadow_atlas_set_size(RID p_atlas, int p_size, bool p_16_bits
 	ShadowAtlas *shadow_atlas = shadow_atlas_owner.get_or_null(p_atlas);
 	ERR_FAIL_NULL(shadow_atlas);
 	ERR_FAIL_COND(p_size < 0);
-	p_size = Math::next_power_of_2((uint32_t)p_size);
+	const int max_size = _get_max_shadow_atlas_size();
+	if (p_size > max_size) {
+		WARN_PRINT_ONCE(vformat("Shadow atlas size (%d) exceeds the RenderingDevice texture limit; clamping to %d.", p_size, max_size));
+		p_size = max_size;
+	} else if (p_size > 0) {
+		p_size = Math::next_power_of_2((uint32_t)p_size);
+	}
 
 	if (p_size == shadow_atlas->size && p_16_bits == shadow_atlas->use_16_bits) {
 		return;
@@ -2799,7 +2819,14 @@ void LightStorage::update_directional_shadow_atlas() {
 	}
 }
 void LightStorage::directional_shadow_atlas_set_size(int p_size, bool p_16_bits) {
-	p_size = Math::nearest_power_of_2_templated(p_size);
+	ERR_FAIL_COND(p_size < 0);
+	const int max_size = _get_max_shadow_atlas_size();
+	if (p_size > max_size) {
+		WARN_PRINT_ONCE(vformat("Directional shadow atlas size (%d) exceeds the RenderingDevice texture limit; clamping to %d.", p_size, max_size));
+		p_size = max_size;
+	} else if (p_size > 0) {
+		p_size = MIN(Math::nearest_power_of_2_templated(p_size), max_size);
+	}
 
 	if (directional_shadow.size == p_size && directional_shadow.use_16_bits == p_16_bits) {
 		return;
