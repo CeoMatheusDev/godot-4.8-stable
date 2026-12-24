@@ -96,6 +96,73 @@ func _run() -> void:
 	script.compile_async()
 	var fixed_header_succeeded: bool = await script.compilation_finished
 	ok = ok and fixed_header_succeeded and node.call("multiply", 3) == 38
+	# A cached build that collides with a live native call must retry on a timer,
+	# rather than spinning the deferred-call queue.
+	var changed_source: String = script.source_code.replace("return speed * n + SCRIPT_OFFSET;", "return speed * n + SCRIPT_OFFSET + 1;")
+	compile_results.erase("cached_reload")
+	script.compilation_finished.connect(_record_compile_result.bind("cached_reload"), CONNECT_ONE_SHOT)
+	script.compile_for_validation(changed_source)
+	while not compile_results.has("cached_reload"):
+		await process_frame
+	script.set_source_code(changed_source)
+	compile_results.clear()
+	script.compilation_finished.connect(_record_compile_result.bind("busy_reload"), CONNECT_ONE_SHOT)
+	worker = Thread.new()
+	start_error = worker.start(node.call.bind("hold_call"))
+	if start_error != OK:
+		host.free()
+		quit(1)
+		return
+	host.entered.wait()
+	script.compile_async()
+	await create_timer(0.15).timeout
+	host.resume.post()
+	worker.wait_to_finish()
+	while not compile_results.has("busy_reload"):
+		await process_frame
+	ok = ok and compile_results["busy_reload"] and node.call("multiply", 3) == 39
+	# Validation of unsaved tool code compiles for diagnostics but does not swap
+	# the library used by live instances or overwrite the saved resource source.
+	var saved_source: String = script.source_code
+	compile_results.erase("tool_validation")
+	script.compilation_finished.connect(_record_compile_result.bind("tool_validation"), CONNECT_ONE_SHOT)
+	script.compile_for_validation(saved_source + "\n// CPPSCRIPT_TOOL")
+	while not compile_results.has("tool_validation"):
+		await process_frame
+	var tool_validation_succeeded: bool = compile_results["tool_validation"]
+	ok = ok and tool_validation_succeeded and script.source_code == saved_source and node.call("multiply", 3) == 39
+	var late_header_source: String = saved_source + "\n#include \"late_header.hpp\""
+	compile_results.erase("missing_header")
+	script.compilation_finished.connect(_record_compile_result.bind("missing_header"), CONNECT_ONE_SHOT)
+	script.compile_for_validation(late_header_source)
+	while not compile_results.has("missing_header"):
+		await process_frame
+	var missing_header_failed: bool = not compile_results["missing_header"]
+	var late_header := FileAccess.open("res://late_header.hpp", FileAccess.WRITE)
+	late_header.store_string("#pragma once\n")
+	late_header.close()
+	compile_results.erase("created_header")
+	script.compilation_finished.connect(_record_compile_result.bind("created_header"), CONNECT_ONE_SHOT)
+	script.compile_for_validation(late_header_source)
+	while not compile_results.has("created_header"):
+		await process_frame
+	var created_header_succeeded: bool = compile_results["created_header"]
+	ok = ok and missing_header_failed and created_header_succeeded
+	ProjectSettings.set_setting("cppscript/compiler/compiler_path", "cppscript-compiler-does-not-exist")
+	compile_results.erase("missing_compiler")
+	script.compilation_finished.connect(_record_compile_result.bind("missing_compiler"), CONNECT_ONE_SHOT)
+	script.compile_for_validation(late_header_source)
+	while not compile_results.has("missing_compiler"):
+		await process_frame
+	var missing_compiler_failed: bool = not compile_results["missing_compiler"]
+	ProjectSettings.set_setting("cppscript/compiler/compiler_path", "g++")
+	compile_results.erase("restored_compiler")
+	script.compilation_finished.connect(_record_compile_result.bind("restored_compiler"), CONNECT_ONE_SHOT)
+	script.compile_for_validation(late_header_source)
+	while not compile_results.has("restored_compiler"):
+		await process_frame
+	var restored_compiler_succeeded: bool = compile_results["restored_compiler"]
+	ok = ok and missing_compiler_failed and restored_compiler_succeeded
 	var temporary := Node.new()
 	temporary.name = "Temporary"
 	node.add_child(temporary)

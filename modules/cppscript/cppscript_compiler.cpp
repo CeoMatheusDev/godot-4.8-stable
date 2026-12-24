@@ -54,6 +54,36 @@ struct ValidationCacheEntry {
 	CppScriptCompileResult result;
 };
 
+String compilation_configuration_hash() {
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	String compiler = settings->get_setting("cppscript/compiler/compiler_path", String("g++"));
+	String flags = settings->get_setting("cppscript/compiler/extra_flags", String());
+	String optimization = settings->get_setting("cppscript/compiler/optimization", String("-O0"));
+	String include_dir = CppScriptCompiler::get_include_dir();
+	String configuration = String::num_uint64(CPPSCRIPT_RUNTIME_ABI_VERSION) + "\n" + compiler + "\n" + flags + "\n" + optimization + "\n" + include_dir;
+	if (!include_dir.is_empty()) {
+		configuration += "\n" + FileAccess::get_file_as_string(include_dir.path_join("cppscript/cppscript.hpp"));
+		configuration += "\n" + FileAccess::get_file_as_string(include_dir.path_join("cppscript/cppscript_runtime.h"));
+	}
+	String compiler_file = compiler;
+	if (!FileAccess::exists(compiler_file)) {
+		PackedStringArray search_paths = OS::get_singleton()->get_environment("PATH").split(OS::get_singleton()->get_name().contains("Windows") ? ";" : ":");
+		for (const String &directory : search_paths) {
+			String candidate = directory.path_join(compiler);
+			if (FileAccess::exists(candidate)) {
+				compiler_file = candidate;
+				break;
+			}
+		}
+	}
+	if (FileAccess::exists(compiler_file)) {
+		configuration += "\n" + compiler_file + ":" + String::num_uint64(FileAccess::get_modified_time(compiler_file)) + ":" + String::num_uint64(FileAccess::get_size(compiler_file));
+	} else {
+		configuration += "\ncompiler-not-found:" + compiler;
+	}
+	return configuration.sha256_text();
+}
+
 Mutex validation_cache_mutex;
 HashMap<String, ValidationCacheEntry> validation_cache;
 
@@ -486,6 +516,7 @@ void CppScriptCompiler::parse_diagnostics(const String &p_output, const String &
 
 CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const String &p_script_path, bool p_force) {
 	CppScriptCompileResult result;
+	result.configuration_hash = compilation_configuration_hash();
 
 	String include_dir = get_include_dir();
 	if (include_dir.is_empty()) {
@@ -629,6 +660,27 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 			}
 			DirAccess::remove_absolute(dependency_path);
 		}
+		String include_prefix = "#include \"";
+		PackedStringArray source_lines = p_source.split("\n");
+		String source_dir = source_file_path.get_base_dir();
+		for (const String &line : source_lines) {
+			String stripped = line.strip_edges();
+			if (!stripped.begins_with(include_prefix)) {
+				continue;
+			}
+			int end_quote = stripped.find("\"", include_prefix.length());
+			if (end_quote == -1) {
+				continue;
+			}
+			String include_name = stripped.substr(include_prefix.length(), end_quote - include_prefix.length());
+			String include_path = source_dir.path_join(include_name);
+			if (!FileAccess::exists(include_path)) {
+				include_path = include_dir.path_join(include_name);
+			}
+			String digest = FileAccess::exists(include_path) ? FileAccess::get_sha256(include_path) : String();
+			result.dependency_paths.push_back(include_path);
+			result.dependency_hashes.push_back(digest);
+		}
 		if (FileAccess::exists(output_path)) {
 			DirAccess::remove_absolute(output_path);
 		}
@@ -719,7 +771,7 @@ void CppScriptCompiler::store_validation_result(const String &p_script_path, con
 bool CppScriptCompiler::get_validation_result(const String &p_script_path, const String &p_source, CppScriptCompileResult &r_result) {
 	MutexLock lock(validation_cache_mutex);
 	HashMap<String, ValidationCacheEntry>::ConstIterator entry = validation_cache.find(p_script_path);
-	if (!entry || entry->value.source != p_source || !validation_result_is_current(entry->value.result)) {
+	if (!entry || entry->value.source != p_source) {
 		return false;
 	}
 	r_result = entry->value.result;
@@ -727,6 +779,12 @@ bool CppScriptCompiler::get_validation_result(const String &p_script_path, const
 }
 
 bool CppScriptCompiler::validation_result_is_current(const CppScriptCompileResult &p_result) {
+	if (p_result.configuration_hash.is_empty() || p_result.configuration_hash != compilation_configuration_hash()) {
+		return false;
+	}
+	if (!p_result.success) {
+		return false;
+	}
 	for (int i = 0; i < p_result.dependency_paths.size(); i++) {
 		if (i >= p_result.dependency_hashes.size()) {
 			return false;

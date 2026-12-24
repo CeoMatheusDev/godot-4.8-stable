@@ -69,15 +69,19 @@ class CppScript : public Script {
 	uint64_t result_generation = 0;
 	CppScriptCompileResult async_result;
 	bool async_result_ready = false;
+	bool async_reload_requested = false;
+	bool async_skip_next_validation = false;
 	struct AsyncCompileContext {
 		CppScript *script = nullptr;
 		String source;
 		String path;
 		uint64_t generation = 0;
+		bool force = false;
 	};
 	static void _async_compile_thread(void *p_userdata);
 	void _finish_async_compile();
-	void _start_async_compile(const String &p_source, const String &p_path, uint64_t p_generation);
+	void _start_async_compile(const String &p_source, const String &p_path, uint64_t p_generation, bool p_force = false);
+	void _request_async_compile(const String &p_source, bool p_reload, bool p_force = false);
 #endif
 
 	// Pins the current instance/library generation while native code is in use.
@@ -134,6 +138,7 @@ public:
 	String get_class_icon_path() const override;
 	PropertyInfo get_class_category() const override;
 	void compile_async();
+	void compile_for_validation(const String &p_source);
 #endif
 
 	bool has_method(const StringName &p_method) const override;

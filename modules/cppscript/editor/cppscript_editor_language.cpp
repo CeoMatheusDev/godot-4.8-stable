@@ -541,10 +541,7 @@ void CppScriptEditorLanguage::format_code(String &r_code, uint32_t p_from_line, 
 bool CppScriptEditorLanguage::validate(const String &p_code, const String &p_path, List<ScriptError> *r_errors, List<Warning> *r_warnings, List<String> *r_functions, HashSet<int> *r_safe_lines) const {
 	Ref<CppScript> script = ResourceCache::get_ref(p_path);
 	if (script.is_valid()) {
-		if (script->get_source_code() != p_code) {
-			script->set_source_code(p_code);
-		}
-		script->compile_async();
+		script->compile_for_validation(p_code);
 	}
 	CppScriptCompileResult result;
 	if (!CppScriptCompiler::get_validation_result(p_path, p_code, result)) {

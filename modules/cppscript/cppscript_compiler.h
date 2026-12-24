@@ -82,6 +82,7 @@ struct CppScriptCompileResult {
 	String output_path;
 	String error;
 	String full_output;
+	String configuration_hash;
 	Vector<CppScriptDiagnostic> diagnostics;
 	Vector<String> dependency_paths;
 	Vector<String> dependency_hashes;
