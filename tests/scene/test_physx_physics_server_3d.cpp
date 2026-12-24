@@ -1840,11 +1840,12 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] GPU dynamics request falls back t
 	const Variant old_gpu = settings->get_setting("physics/physx_3d/enable_gpu_dynamics");
 	settings->set_setting("physics/physx_3d/enable_gpu_dynamics", true);
 	{
-		TestSpace space{ Vector3() };
+		// Default gravity (-10 on Y): after 30 steps the sphere must have fallen clearly below its start height.
+		TestSpace space;
 		RID falling = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5), Vector3(0, 10, 0));
 		space.step(30);
 		Transform3D transform = space.server->body_get_state(falling, PS3DE::BODY_STATE_TRANSFORM);
-		CHECK(transform.origin.y < 10.0);
+		CHECK(transform.origin.y < 9.5);
 	}
 	settings->set_setting("physics/physx_3d/enable_gpu_dynamics", old_gpu);
 }
