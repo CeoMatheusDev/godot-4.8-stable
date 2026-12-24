@@ -102,12 +102,14 @@ Godot-side state where the corresponding Godot API exists:
   negated shape rest offset. Changing these parameters updates existing shapes.
 - The contact recycle radius and the default contact bias are stored only:
   PhysX has no direct equivalents. The angular sleep threshold and the time
-  before sleep are stored only, too. Impacts slower than 1 m/s do not bounce.
+  before sleep are stored only, too. Non-default values produce a warning.
+  Impacts slower than 1 m/s do not bounce.
 - Contact forces between bodies ignore the **collision priority**.
 - Joint limit softness/bias/damping and PinJoint bias/damping/impulse clamp
   are stored but not forwarded to PhysX limit springs. Godot's softness values
   are dimensionless factors without a direct conversion to PhysX stiffness and
-  damping; a physical model is needed first.
+  damping; a physical model is needed first. Unsupported values now produce a
+  warning when set.
 - **2D**: there is no 2D engine anymore (GodotPhysics2D removed). PhysX has
   no 2D API, so projects without a 2D engine fall back to the Dummy 2D
   physics server (with a warning at startup).
@@ -122,3 +124,6 @@ Godot-side state where the corresponding Godot API exists:
 - Windows: the SCsub selects the Windows foundation sources
   (`source/foundation/windows/*`), so the module can target Windows when
   building with MSVC/MinGW. This was not verified on this machine.
+- `physics/physx_3d/dispatcher_threads` is listed in the basic Project Settings
+  and marked as requiring a restart because the dispatcher is created during
+  physics server initialization.

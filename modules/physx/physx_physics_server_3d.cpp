@@ -1438,6 +1438,12 @@ bool PhysXPhysicsServer3D::space_is_active(RID p_space) const {
 void PhysXPhysicsServer3D::space_set_param(RID p_space, PS3DE::SpaceParameter p_param, real_t p_value) {
 	PhysXSpace3D *space = space_owner.get_or_null(p_space);
 	ERR_FAIL_NULL(space);
+	if ((p_param == PS3DE::SPACE_PARAM_CONTACT_RECYCLE_RADIUS && !Math::is_equal_approx(p_value, (real_t)0.01)) ||
+			(p_param == PS3DE::SPACE_PARAM_CONTACT_DEFAULT_BIAS && !Math::is_equal_approx(p_value, (real_t)0.8)) ||
+			(p_param == PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD && !Math::is_equal_approx(p_value, (real_t)0.13962634)) ||
+			(p_param == PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP && !Math::is_equal_approx(p_value, (real_t)0.5))) {
+		WARN_PRINT_ONCE("PhysX does not support custom contact recycle radius, contact bias, angular sleep threshold, or time before sleep. These values are retained but have no effect.");
+	}
 	space->params[p_param] = p_value;
 	if (p_param == PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD) {
 		for (PhysXBody3D *body : space->bodies) {
@@ -1460,7 +1466,6 @@ void PhysXPhysicsServer3D::space_set_param(RID p_space, PS3DE::SpaceParameter p_
 			}
 		}
 	}
-	// Contact recycle radius and default bias have no PhysX equivalent; they are stored only.
 }
 
 real_t PhysXPhysicsServer3D::space_get_param(RID p_space, PS3DE::SpaceParameter p_param) const {
@@ -3307,6 +3312,7 @@ void PhysXPhysicsServer3D::joint_make_pin(RID p_joint, RID p_body_a, const Vecto
 void PhysXPhysicsServer3D::pin_joint_set_param(RID p_joint, PS3DE::PinJointParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
+	WARN_PRINT_ONCE("PhysX does not apply PinJoint3D bias, damping, or impulse clamp values; the values are stored but have no effect.");
 	joint->params[p_param] = p_value;
 	dirty_joints.insert(joint);
 }
@@ -3363,6 +3369,9 @@ void PhysXPhysicsServer3D::joint_make_hinge_simple(RID p_joint, RID p_body_a, co
 void PhysXPhysicsServer3D::hinge_joint_set_param(RID p_joint, PS3DE::HingeJointParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
+	if (p_param == PS3DE::HINGE_JOINT_BIAS || p_param == PS3DE::HINGE_JOINT_LIMIT_BIAS || p_param == PS3DE::HINGE_JOINT_LIMIT_SOFTNESS || p_param == PS3DE::HINGE_JOINT_LIMIT_RELAXATION) {
+		WARN_PRINT_ONCE("PhysX does not apply HingeJoint3D bias, limit softness, or relaxation values; the values are stored but have no effect.");
+	}
 	joint->params[p_param] = p_value;
 	dirty_joints.insert(joint);
 }
@@ -3400,6 +3409,9 @@ void PhysXPhysicsServer3D::joint_make_slider(RID p_joint, RID p_body_a, const Tr
 void PhysXPhysicsServer3D::slider_joint_set_param(RID p_joint, PS3DE::SliderJointParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
+	if (p_param != PS3DE::SLIDER_JOINT_LINEAR_LIMIT_LOWER && p_param != PS3DE::SLIDER_JOINT_LINEAR_LIMIT_UPPER && p_param != PS3DE::SLIDER_JOINT_LINEAR_LIMIT_RESTITUTION && p_param != PS3DE::SLIDER_JOINT_ANGULAR_LIMIT_LOWER && p_param != PS3DE::SLIDER_JOINT_ANGULAR_LIMIT_UPPER && p_param != PS3DE::SLIDER_JOINT_ANGULAR_LIMIT_RESTITUTION) {
+		WARN_PRINT_ONCE("PhysX currently applies SliderJoint3D limit bounds and restitution only; softness, damping, and motion parameters are stored but have no effect.");
+	}
 	joint->params[p_param] = p_value;
 	dirty_joints.insert(joint);
 }
@@ -3424,6 +3436,9 @@ void PhysXPhysicsServer3D::joint_make_cone_twist(RID p_joint, RID p_body_a, cons
 void PhysXPhysicsServer3D::cone_twist_joint_set_param(RID p_joint, PS3DE::ConeTwistJointParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
+	if (p_param == PS3DE::CONE_TWIST_JOINT_BIAS || p_param == PS3DE::CONE_TWIST_JOINT_SOFTNESS || p_param == PS3DE::CONE_TWIST_JOINT_RELAXATION) {
+		WARN_PRINT_ONCE("PhysX does not apply ConeTwistJoint3D bias, softness, or relaxation values; the values are stored but have no effect.");
+	}
 	joint->params[p_param] = p_value;
 	dirty_joints.insert(joint);
 }
@@ -3448,6 +3463,9 @@ void PhysXPhysicsServer3D::joint_make_generic_6dof(RID p_joint, RID p_body_a, co
 void PhysXPhysicsServer3D::generic_6dof_joint_set_param(RID p_joint, Vector3::Axis p_axis, PS3DE::G6DOFJointAxisParam p_param, real_t p_value) {
 	PhysXJoint3D *joint = joint_owner.get_or_null(p_joint);
 	ERR_FAIL_NULL(joint);
+	if (p_param == PS3DE::G6DOF_JOINT_LINEAR_LIMIT_SOFTNESS || p_param == PS3DE::G6DOF_JOINT_LINEAR_DAMPING || p_param == PS3DE::G6DOF_JOINT_ANGULAR_LIMIT_SOFTNESS || p_param == PS3DE::G6DOF_JOINT_ANGULAR_DAMPING || p_param == PS3DE::G6DOF_JOINT_ANGULAR_RESTITUTION || p_param == PS3DE::G6DOF_JOINT_ANGULAR_ERP) {
+		WARN_PRINT_ONCE("PhysX does not apply Generic6DOF limit softness, damping, angular restitution, or ERP values; the values are stored but have no effect.");
+	}
 	joint->params[g6dof_key(p_axis, p_param)] = p_value;
 	if (p_param == PS3DE::G6DOF_JOINT_ANGULAR_SPRING_EQUILIBRIUM_POINT) {
 		joint->has_angular_target_rotation = false;

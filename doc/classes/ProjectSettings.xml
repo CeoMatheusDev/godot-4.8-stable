@@ -2738,6 +2738,7 @@
 		</member>
 		<member name="physics/physx_3d/dispatcher_threads" type="int" setter="" getter="" default="0">
 			Number of worker threads used by the PhysX CPU dispatcher. A value of [code]0[/code] or less uses one thread fewer than the number of available processor cores, with a minimum of one thread. This setting takes effect when the physics server is initialized.
+			[b]Note:[/b] This setting is shown in the basic Project Settings list and requires restarting the project to take effect.
 		</member>
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
