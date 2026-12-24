@@ -598,20 +598,14 @@ void CppScript::_finish_async_compile() {
 	// Avoid blocking the main thread if a newer compilation was started while a
 	// reload was waiting on a timer (ERR_BUSY retry). The timer's timeout would
 	// otherwise call wait_to_finish() on the new worker and freeze the editor.
+	// If the worker thread has not yet delivered its result, do not wait.
 	if (async_compile_thread.is_started()) {
-		bool skip_wait = false;
 		{
 			MutexLock lock(async_compile_mutex);
-			if (async_thread_generation != 0 && async_thread_generation != result_generation && async_thread_generation == requested_generation) {
-				if (requested_generation != result_generation || source_generation != result_generation) {
-					skip_wait = true;
-					// Discard the stale retry payload; the newer compilation is authoritative.
-					async_result_ready = false;
-				}
+			if (async_thread_generation != 0 && result_generation != async_thread_generation) {
+				async_result_ready = false; // descarta o resultado antigo
+				return;
 			}
-		}
-		if (skip_wait) {
-			return;
 		}
 		async_compile_thread.wait_to_finish();
 		{
