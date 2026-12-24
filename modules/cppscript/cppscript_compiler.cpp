@@ -47,6 +47,12 @@ namespace {
 
 Mutex compiler_mutex;
 Mutex loaded_libraries_mutex;
+
+// Build telemetry, shared by the worker threads that compile scripts.
+Mutex build_telemetry_mutex;
+CppScriptBuildStats build_telemetry_stats;
+Vector<CppScriptBuildRecord> build_telemetry_history;
+const int BUILD_TELEMETRY_HISTORY_LIMIT = 100;
 HashMap<String, int> loaded_libraries;
 
 struct ValidationCacheEntry {
@@ -519,6 +525,53 @@ void CppScriptCompiler::parse_diagnostics(const String &p_output, const String &
 }
 
 CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const String &p_script_path, bool p_force) {
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	CppScriptCompileResult result = _compile_uncached(p_source, p_script_path, p_force);
+	const uint64_t duration_usec = OS::get_singleton()->get_ticks_usec() - start_usec;
+
+	CppScriptBuildRecord record;
+	record.script_path = p_script_path;
+	record.success = result.success;
+	record.from_cache = result.from_cache;
+	record.duration_usec = duration_usec;
+	record.error = result.error;
+
+	MutexLock lock(build_telemetry_mutex);
+	build_telemetry_stats.requests++;
+	if (result.from_cache) {
+		build_telemetry_stats.cache_hits++;
+	}
+	if (!result.success) {
+		build_telemetry_stats.failures++;
+	}
+	build_telemetry_stats.last_duration_usec = duration_usec;
+	build_telemetry_stats.total_duration_usec += duration_usec;
+	build_telemetry_history.push_back(record);
+	if (build_telemetry_history.size() > BUILD_TELEMETRY_HISTORY_LIMIT) {
+		build_telemetry_history.remove_at(0);
+	}
+	return result;
+}
+
+CppScriptBuildStats CppScriptCompiler::get_build_stats() {
+	MutexLock lock(build_telemetry_mutex);
+	return build_telemetry_stats;
+}
+
+Vector<CppScriptBuildRecord> CppScriptCompiler::get_build_history() {
+	MutexLock lock(build_telemetry_mutex);
+	return build_telemetry_history;
+}
+
+double CppScriptCompiler::monitor_last_compile_ms() {
+	return (double)get_build_stats().last_duration_usec / 1000.0;
+}
+
+double CppScriptCompiler::monitor_failed_compiles() {
+	return (double)get_build_stats().failures;
+}
+
+CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_source, const String &p_script_path, bool p_force) {
 	CppScriptCompileResult result;
 	result.configuration_hash = compilation_configuration_hash();
 

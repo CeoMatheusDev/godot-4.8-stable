@@ -6,7 +6,7 @@
 [![Version](https://img.shields.io/badge/version-4.8-orange)](#overview)
 [![Language](https://img.shields.io/badge/C%2B%2B-17-blue)](#overview)
 
-> **High-performance, hot-reloadable C++ scripting with first-class Godot editor integration — no platform limits.**
+> **Hot-reloadable C++ scripting with Godot editor integration. Targets are built with your own toolchain; see [Limitations](#limitations).**
 
 CppScript is a Godot 4.8 module that registers a complete C++ scripting language (`*.cpp`) and resource format. Scripts are compiled to shared libraries with GCC/Clang, loaded through a versioned C ABI, and fully integrated with the editor: validation, diagnostics, semantic code completion, inspector exports, debugging and one-click export for **any** Godot target.
 
@@ -62,7 +62,9 @@ CppScript compiles each script file into an isolated shared library (`*.so` / `*
 | **Diagnostics** | Clang/GCC diagnostics → `ScriptError`/`Warning` with file/line/column; `warnings_as_errors` option |
 | **Completion** | Semantic completion via `ClassDB` (types, members, signals) + lexical fallback |
 | **Debugging** | Native breakpoints (`debug/enable_breakpoints`) and `godot::debug_break()` → Godot debugger |
-| **Cross-Platform** | Host and target agnostic — **all** Godot targets (Linux, Windows, macOS, Android, iOS, Web) via `target_platform` |
+| **Cross-Platform** | Set per project via `target_platform`. Each target needs a matching compiler and SDK on the host. |
+| **Build telemetry** | Every compile is timed and recorded: `Tools → Show CppScript Build Log`, plus Debugger monitors |
+| **Toolchain check** | `Tools → Check CppScript Toolchain` runs the configured compiler and checks the runtime headers |
 
 ---
 
@@ -149,9 +151,15 @@ CPPSCRIPT_IMPLEMENT_LIBRARY(Player)
 | `cppscript/hot_reload/preserve_state` | `false` | Preserve full C++ state via serialization (opt-in). |
 | `cppscript/editor/semantic_completion` | `true` | Use ClassDB for completion. |
 | `cppscript/debug/enable_breakpoints` | `true` | Enable native breakpoints. |
-| `cppscript/export/enable_all_targets` | `true` | Allow export to any target. |
+| `cppscript/export/enable_all_targets` | `true` | Allow export to targets other than the editor's host. Each target still needs its own toolchain. |
 
-Clear cache: `Project → Tools → Clear CppScript Cache`.
+Tools menu (`Project → Tools`):
+
+- **Clear CppScript Cache**: deletes cached libraries that are not loaded.
+- **Show CppScript Build Log**: prints compile requests, cache hits, failures, timings, the last 100 builds and cache size.
+- **Check CppScript Toolchain**: runs `<compiler_path> --version` and reports the target platform and header directory.
+
+Debugger → Monitors shows `cppscript/last_compile_ms` and `cppscript/failed_compiles`.
 
 ---
 
@@ -183,6 +191,7 @@ Editor Save → set_source_code() → update_exports() → compile_async()
 - **Validation:** `compile_for_validation()` without reload; diagnostics with `res://` paths.
 - **Completion:** semantic (`ClassDB` types/members) + lexical fallback; enabled via `semantic_completion`.
 - **Diagnostics:** line/column accurate, `warnings_as_errors` support.
+- **Telemetry:** build log and Debugger monitors (see Project Configuration).
 - **Debugging:** `godot::debug_break()` + native breakpoints (requires `clang++ -g` and native debugger).
 - **Dependency tracking:** `.d` files with escaped spaces.
 
@@ -254,12 +263,16 @@ Tests cover properties, methods, signals, failed-reload recovery, threading, hea
 
 ## Limitations
 
-**None — all previously documented limitations have been addressed:**
-- Script-to-script inheritance implemented.
-- Full SDK coverage (previously subset).
-- Semantic completion and breakpoints.
-- Multi-platform build and export (previously Linux x86_64 only).
-- Full state preservation opt-in.
+These limits are part of the design or depend on tools that are not in this repository.
+
+| Area | Status |
+|------|--------|
+| Runtime compilation on exported games | Not supported, by design. Exports embed precompiled libraries. Players do not need a compiler, and cannot compile new C++. |
+| Language server (LSP) | Not built. Completion and diagnostics come from the editor integration. Use `clangd` with a `compile_commands.json` for go-to-definition and refactoring. |
+| Debugger (DAP) | Not built. Breakpoints and `godot::debug_break()` work with `clang++ -g` or `g++ -g` and an external debugger. Stepping is not as integrated as GDScript. |
+| Remote toolchain presets | No visual UI. Set `compiler_path`, `include_path` and `target_platform` in Project Settings. |
+| Compilation for each target | Each target needs its own compiler and SDK on the host. This is not checked ahead of time, except for the compiler version check. |
+| Editor refactoring | Not provided. |
 
 ---
 
@@ -268,11 +281,15 @@ Tests cover properties, methods, signals, failed-reload recovery, threading, hea
 - [x] Script-to-script inheritance
 - [x] Full Godot API coverage
 - [x] Semantic completion
-- [x] Native debugging
-- [x] Multi-platform export
-- [x] Stateful hot reload
-- [ ] LSP server (DAP) external
+- [x] Native breakpoints
+- [x] Multi-platform export settings
+- [x] Stateful hot reload (opt-in)
+- [x] Build telemetry: build log, timings, cache stats, Debugger monitors
+- [x] Toolchain check
+- [ ] LSP server
+- [ ] DAP server (step-through debugging)
 - [ ] Remote toolchain presets UI
+- [ ] Compile-time profiling per translation unit
 
 ---
 

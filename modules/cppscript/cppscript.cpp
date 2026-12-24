@@ -239,7 +239,7 @@ Ref<Script> CppScript::get_base_script() const {
 			}
 		}
 		if (CppScriptLanguage::get_singleton()) {
-			for (CppScript *script : CppScriptLanguage::get_singleton()->scripts) {
+			for (CppScript *script : CppScriptLanguage::get_singleton()->get_scripts()) {
 				if (script->get_global_name() == metadata.base_name) {
 					return Ref<Script>(script);
 				}
@@ -597,8 +597,9 @@ void CppScript::_start_async_compile(const String &p_source, const String &p_pat
 		MutexLock lock(async_compile_mutex);
 		async_thread_generation = p_generation;
 	}
-	Thread::ID thread_id = async_compile_thread.start(&CppScript::_async_compile_thread, context, settings);
-	if (thread_id == Thread::UNASSIGNED_ID) {
+	// Thread::start() returns void in Godot 4.8; success is observed through is_started().
+	async_compile_thread.start(&CppScript::_async_compile_thread, context, settings);
+	if (!async_compile_thread.is_started()) {
 		memdelete(context);
 		MutexLock lock(async_compile_mutex);
 		async_thread_generation = 0;

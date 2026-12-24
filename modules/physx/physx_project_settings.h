@@ -39,10 +39,7 @@ public:
 	static inline float sleep_angular_threshold = 0.0f;
 	static inline float sleep_time_before_sleep = 0.5f;
 	static inline bool enable_soft_body_self_collision = false;
-	static inline bool enable_vehicles = false;
-	static inline bool enable_articulations = false;
 	static inline bool enable_gpu_dynamics = false;
-	static inline bool enable_character_controllers = false;
 	static inline int solver_position_iterations = 8;
 
 	static void register_settings();
