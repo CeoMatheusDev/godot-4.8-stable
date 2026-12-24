@@ -1,9 +1,9 @@
 # CppScript
 
 CppScript registers a C++ script language and a `.cpp` resource format with
-Godot. The editor compiles each script into a shared library using GCC or
-Clang. Scripts use the headers in `include/` and communicate with the engine
-through a versioned C ABI.
+Godot on Linux x86_64. The editor compiles each script into a shared library
+using GCC or Clang. Scripts use the headers in `include/` and communicate with
+the engine through a versioned C ABI.
 
 ## Build and try
 
@@ -47,9 +47,9 @@ Set `cppscript/hot_reload/enabled` to false to prevent reloading live instances.
 Compiler output is cached under the project's data directory. Local header
 changes invalidate the cache through GCC/Clang dependency files.
 
-On Linux x86_64, the editor export plugin includes compiled script libraries
-in the project pack. The runtime extracts and loads them from the user data
-directory. Export currently requires a Linux x86_64 host and target.
+The editor export plugin includes compiled script libraries in the project
+pack. The runtime extracts and loads them from the user data directory. Export
+currently requires a Linux x86_64 host and target.
 Reload requests return `ERR_BUSY` while a script is executing through the
 engine, including requests from another thread.
 
@@ -57,6 +57,7 @@ engine, including requests from another thread.
 
 - The SDK exposes a subset of Godot types and methods. Native class wrappers
   do not yet cover every Godot class or API.
+- The module is currently built only for Linux x86_64.
 - Script-to-script inheritance is not implemented.
 - Editor completion is lexical. Native source-level stepping and arbitrary
   breakpoints require a native debugger. `godot::debug_break()` can trigger

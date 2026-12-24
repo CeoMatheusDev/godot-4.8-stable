@@ -1443,56 +1443,56 @@ inline void debug_break(const String &p_message = String()) {
 // User-facing declarations.
 // ---------------------------------------------------------------------------
 
-#define CPPSCRIPT_CLASS(Class, Base)                                                                        \
-public:                                                                                                      \
-	using CppScriptSelf = Class;                                                                             \
-	using CppScriptBase = Base;                                                                              \
-	friend struct ::godot::detail::LibraryHolder<Class>;                                                     \
-	static ::godot::detail::CppScriptClassInfo &cppscript_class_info() {                                     \
-		static ::godot::detail::CppScriptClassInfo info =                                                     \
-				::godot::detail::init_class_info<Class>(#Class, #Base, __FILE__, __LINE__);                  \
-		return info;                                                                                         \
+#define CPPSCRIPT_CLASS(Class, Base) \
+public: \
+	using CppScriptSelf = Class; \
+	using CppScriptBase = Base; \
+	friend struct ::godot::detail::LibraryHolder<Class>; \
+	static ::godot::detail::CppScriptClassInfo &cppscript_class_info() { \
+		static ::godot::detail::CppScriptClassInfo info = \
+				::godot::detail::init_class_info<Class>(#Class, #Base, __FILE__, __LINE__); \
+		return info; \
 	}
 
-#define CPPSCRIPT_EXPORT_METHOD(Method)                                                                      \
-	inline static const bool cppscript_register_method_##Method =                                            \
+#define CPPSCRIPT_EXPORT_METHOD(Method) \
+	inline static const bool cppscript_register_method_##Method = \
 			(::godot::detail::register_method<CppScriptSelf>(#Method, &CppScriptSelf::Method, __LINE__), true);
 
-#define CPPSCRIPT_EXPORT_PROPERTY(Property)                                                                  \
-	inline static const bool cppscript_register_property_##Property =                                        \
+#define CPPSCRIPT_EXPORT_PROPERTY(Property) \
+	inline static const bool cppscript_register_property_##Property = \
 			(::godot::detail::register_property<CppScriptSelf>(#Property, &CppScriptSelf::Property), true);
 
-#define CPPSCRIPT_EXPORT_SIGNAL(Signal)                                                                      \
-	inline static const bool cppscript_register_signal_##Signal = ([]() {                                    \
-		::godot::detail::SignalBinding binding;                                                              \
-		binding.name = #Signal;                                                                              \
-		CppScriptSelf::cppscript_class_info().signals.push_back(std::move(binding));                         \
-		return true;                                                                                         \
+#define CPPSCRIPT_EXPORT_SIGNAL(Signal) \
+	inline static const bool cppscript_register_signal_##Signal = ([]() { \
+		::godot::detail::SignalBinding binding; \
+		binding.name = #Signal; \
+		CppScriptSelf::cppscript_class_info().signals.push_back(std::move(binding)); \
+		return true; \
 	})();
 
-#define CPPSCRIPT_EXPORT_SIGNAL_ARGS(Signal, ...)                                                            \
-	inline static const bool cppscript_register_signal_##Signal = ([]() {                                    \
-		::godot::detail::SignalBinding binding;                                                              \
-		binding.name = #Signal;                                                                              \
-		binding.arg_types = ::godot::detail::parse_type_list(#__VA_ARGS__);                                  \
-		CppScriptSelf::cppscript_class_info().signals.push_back(std::move(binding));                         \
-		return true;                                                                                         \
+#define CPPSCRIPT_EXPORT_SIGNAL_ARGS(Signal, ...) \
+	inline static const bool cppscript_register_signal_##Signal = ([]() { \
+		::godot::detail::SignalBinding binding; \
+		binding.name = #Signal; \
+		binding.arg_types = ::godot::detail::parse_type_list(#__VA_ARGS__); \
+		CppScriptSelf::cppscript_class_info().signals.push_back(std::move(binding)); \
+		return true; \
 	})();
 
-#define CPPSCRIPT_IMPLEMENT_LIBRARY(ClassName)                                                               \
-	extern "C" CPPSCRIPT_EXPORT const CppScriptLibrary *cppscript_get_library() {                            \
-		using Class = ClassName;                                                                             \
-		static const CppScriptLibrary library = {                                                            \
-			CPPSCRIPT_RUNTIME_ABI_VERSION,                                                                   \
-			&::godot::detail::LibraryHolder<Class>::get_metadata_json,                                       \
-			&::godot::detail::LibraryHolder<Class>::set_api,                                                 \
-			&::godot::detail::LibraryHolder<Class>::create_instance,                                         \
-			&::godot::detail::LibraryHolder<Class>::destroy_instance,                                        \
-			&::godot::detail::LibraryHolder<Class>::call_method,                                             \
-			&::godot::detail::LibraryHolder<Class>::get_property,                                            \
-			&::godot::detail::LibraryHolder<Class>::set_property,                                            \
-			&::godot::detail::LibraryHolder<Class>::has_method,                                              \
-			&::godot::detail::LibraryHolder<Class>::notification,                                            \
-		};                                                                                                   \
-		return &library;                                                                                     \
+#define CPPSCRIPT_IMPLEMENT_LIBRARY(ClassName) \
+	extern "C" CPPSCRIPT_EXPORT const CppScriptLibrary *cppscript_get_library() { \
+		using Class = ClassName; \
+		static const CppScriptLibrary library = { \
+			CPPSCRIPT_RUNTIME_ABI_VERSION, \
+			&::godot::detail::LibraryHolder<Class>::get_metadata_json, \
+			&::godot::detail::LibraryHolder<Class>::set_api, \
+			&::godot::detail::LibraryHolder<Class>::create_instance, \
+			&::godot::detail::LibraryHolder<Class>::destroy_instance, \
+			&::godot::detail::LibraryHolder<Class>::call_method, \
+			&::godot::detail::LibraryHolder<Class>::get_property, \
+			&::godot::detail::LibraryHolder<Class>::set_property, \
+			&::godot::detail::LibraryHolder<Class>::has_method, \
+			&::godot::detail::LibraryHolder<Class>::notification, \
+		}; \
+		return &library; \
 	}
