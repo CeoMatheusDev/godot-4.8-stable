@@ -905,17 +905,32 @@ void PhysXPhysicsServer3D::apply_body_sleep_threshold(PhysXBody3D *p_body) {
 	if (p_body->actor == nullptr || p_body->space == nullptr || !p_body->is_dynamic()) {
 		return;
 	}
-	// Combine Godot space params with PhysX-specific overrides.
-	real_t velocity = map_get_or(p_body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1));
+	const PhysXSpace3D *space = p_body->space;
+	// PhysX decides with one mass-normalized kinetic energy threshold, while Godot exposes a linear
+	// and an angular velocity threshold. Whichever of the two speeds is larger is the one that keeps
+	// the body awake longest, so its energy is the threshold that reproduces both Godot parameters.
+	real_t linear = map_get_or(space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1));
+	real_t angular = map_get_or(space->params, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD, real_t(0));
+	// The PhysX-specific project settings are explicit overrides; 0 leaves the space parameter alone.
 	if (PhysXProjectSettings::sleep_angular_threshold > 0.0f) {
-		// Angular threshold overrides the linear one when set; PhysX sleep threshold is energy/mass.
-		const real_t angular = (real_t)PhysXProjectSettings::sleep_angular_threshold;
-		velocity = MAX(velocity, angular);
+		angular = (real_t)PhysXProjectSettings::sleep_angular_threshold;
 	}
-	physx::PxRigidDynamic *dyn = static_cast<physx::PxRigidDynamic *>(p_body->actor);
-	dyn->setSleepThreshold(p_body->can_sleep ? (physx::PxReal)(0.5 * velocity * velocity) : 0.0f);
+	const real_t threshold_speed = MAX(linear, MAX(angular, real_t(0)));
+	physx::PxRigidDynamic *dynamic = static_cast<physx::PxRigidDynamic *>(p_body->actor);
+	// A zero threshold means "no kinetic energy is below it", which is exactly what a body that may
+	// not sleep needs; PhysX has no separate flag for that.
+	dynamic->setSleepThreshold(p_body->can_sleep ? (physx::PxReal)(real_t(0.5) * threshold_speed * threshold_speed) : 0.0f);
+
+	// Godot's "time before sleep" has no actor property in PhysX. The wake counter is the closest
+	// control: the actor stays awake for that long after its last interaction, after which the sleep
+	// test above can put it to sleep. (setStabilizationThreshold is not a duration and only has an
+	// effect with PxSceneFlag::eENABLE_STABILIZATION, which this backend does not enable.)
+	real_t time_to_sleep = map_get_or(space->params, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP, real_t(0.5));
 	if (PhysXProjectSettings::sleep_time_before_sleep > 0.0f) {
-		dyn->setStabilizationThreshold(p_body->can_sleep ? (physx::PxReal)PhysXProjectSettings::sleep_time_before_sleep : 0.0f);
+		time_to_sleep = (real_t)PhysXProjectSettings::sleep_time_before_sleep;
+	}
+	if (p_body->can_sleep && time_to_sleep > 0.0) {
+		dynamic->setWakeCounter((physx::PxReal)time_to_sleep);
 	}
 }
 
@@ -1508,7 +1523,9 @@ void PhysXPhysicsServer3D::space_set_param(RID p_space, PS3DE::SpaceParameter p_
 	PhysXSpace3D *space = space_owner.get_or_null(p_space);
 	ERR_FAIL_NULL(space);
 	space->params[p_param] = p_value;
-	if (p_param == PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD) {
+	if (p_param == PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD ||
+			p_param == PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD ||
+			p_param == PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP) {
 		for (PhysXBody3D *body : space->bodies) {
 			apply_body_sleep_threshold(body);
 		}

@@ -38,8 +38,10 @@ public:
 	static inline int solver_velocity_iterations = 1;
 	static inline float contact_bias = 0.0f;
 	static inline float contact_recycle_radius = 0.0f;
+	// Overrides for the space parameters; 0 means "use the space value" (which is initialised from
+	// physics/3d/sleep_threshold_angular and physics/3d/time_before_sleep).
 	static inline float sleep_angular_threshold = 0.0f;
-	static inline float sleep_time_before_sleep = 0.5f;
+	static inline float sleep_time_before_sleep = 0.0f;
 	// Spatial-hash broadphase keeps self-collision near-linear, so it is on by default.
 	static inline bool enable_soft_body_self_collision = true;
 	static inline bool enable_gpu_dynamics = false;

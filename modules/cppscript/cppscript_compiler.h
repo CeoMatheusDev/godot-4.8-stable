@@ -144,6 +144,12 @@ public:
 	static double monitor_last_compile_ms();
 	static double monitor_failed_compiles();
 	static int clear_cache();
+	// Drops superseded build artifacts. Every compile writes a uniquely named library
+	// ("<source hash>-<pid>-<ticks>.<ext>") so a loaded library is never overwritten, which means the
+	// cache grows with every edit. This keeps the p_keep_builds newest artifacts per source hash and
+	// never removes a library that is currently loaded. Returns the number of removed files, or -1
+	// when the cache directory is not available.
+	static int prune_cache(int p_keep_builds = 4);
 	static void store_validation_result(const String &p_script_path, const String &p_source, const CppScriptCompileResult &p_result);
 	static bool get_validation_result(const String &p_script_path, const String &p_source, CppScriptCompileResult &r_result);
 	static bool validation_result_is_current(const CppScriptCompileResult &p_result);

@@ -995,6 +995,62 @@ int CppScriptCompiler::clear_cache() {
 	return removed;
 }
 
+int CppScriptCompiler::prune_cache(int p_keep_builds) {
+	String cache_dir = get_cache_dir();
+	if (cache_dir.is_empty()) {
+		return -1;
+	}
+	MutexLock compile_lock(compiler_mutex);
+	p_keep_builds = MAX(p_keep_builds, 1);
+
+	// Group build artifacts by the source hash they were compiled from. A build artifact is named
+	// "<sha256>-<pid>-<ticks>.<ext>" with an optional "<sha256>-<pid>-<ticks>.d" beside it; the
+	// per-hash manifest and the generated input are named "<sha256>.json" / "<sha256>.cpp".
+	HashMap<String, Vector<String>> builds;
+	for (const String &file_name : DirAccess::get_files_at(cache_dir)) {
+		const int dash = file_name.find("-");
+		if (dash != 64 || !file_name.contains(".")) {
+			continue;
+		}
+		builds[file_name.substr(0, dash)].push_back(file_name);
+	}
+
+	int removed = 0;
+	for (KeyValue<String, Vector<String>> &entry : builds) {
+		Vector<String> artifacts;
+		for (const String &file_name : entry.value) {
+			if (!file_name.ends_with(".d")) {
+				artifacts.push_back(file_name);
+			}
+		}
+		if (artifacts.size() <= p_keep_builds) {
+			continue;
+		}
+
+		// Newest first: the modification time is the only ordering that holds across editor sessions.
+		Vector<Pair<uint64_t, String>> by_time;
+		for (const String &file_name : artifacts) {
+			by_time.push_back(Pair<uint64_t, String>(FileAccess::get_modified_time(cache_dir.path_join(file_name)), file_name));
+		}
+		by_time.sort();
+
+		for (int i = 0; i < by_time.size() - p_keep_builds; i++) {
+			const String file_path = cache_dir.path_join(by_time[i].second);
+			if (is_library_loaded(file_path)) {
+				continue;
+			}
+			const String dependency_path = file_path.get_basename() + ".d";
+			if (!is_library_loaded(dependency_path) && DirAccess::remove_absolute(dependency_path) == OK) {
+				removed++;
+			}
+			if (DirAccess::remove_absolute(file_path) == OK) {
+				removed++;
+			}
+		}
+	}
+	return removed;
+}
+
 void CppScriptCompiler::store_validation_result(const String &p_script_path, const String &p_source, const CppScriptCompileResult &p_result) {
 	ValidationCacheEntry entry;
 	entry.source = p_source;

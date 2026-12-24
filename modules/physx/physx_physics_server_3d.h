@@ -327,6 +327,9 @@ public:
 	PhysXPhysicsServer3D *server = nullptr;
 
 	void onContact(const physx::PxContactPairHeader &p_pair_header, const physx::PxContactPair *p_pairs, physx::PxU32 p_nb_pairs) override;
+	// Godot's areas are monitored by polling (see compute_area_overlaps()): the simulation filter
+	// suppresses every pair that does not have a body on both sides, so PhysX never produces trigger
+	// pairs and this callback cannot fire. It stays empty instead of pretending to report them.
 	void onTrigger(physx::PxTriggerPair *p_pairs, physx::PxU32 p_count) override {}
 	void onWake(physx::PxActor **p_actors, physx::PxU32 p_count) override {}
 	void onSleep(physx::PxActor **p_actors, physx::PxU32 p_count) override {}

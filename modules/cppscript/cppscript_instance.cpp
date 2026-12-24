@@ -324,13 +324,26 @@ void *CppScriptInstance::prepare_reload(const Ref<CppScriptCompiledLibrary> &p_l
 				continue;
 			}
 			const Variant::Type *old_type = old_types.getptr(StringName(prop.name));
-			if (!old_type || *old_type != cppscript_variant_type_from_name(prop.type)) {
-				// Dropped on purpose: the stored value cannot be converted to the new type.
-				WARN_PRINT(vformat("CppScript hot reload: property '%s' changed type, its value was reset to the default.", prop.name));
+			if (!old_type) {
 				continue;
 			}
+			const Variant::Type new_type = cppscript_variant_type_from_name(prop.type);
+			Variant value = E->value;
+			if (*old_type != new_type) {
+				// The property changed type in the new version. Numeric types convert the same way the
+				// engine converts them elsewhere (truncating towards zero); anything else keeps the
+				// default of the new instance and is reported.
+				if (*old_type == Variant::INT && new_type == Variant::FLOAT) {
+					value = Variant((double)(int64_t)value);
+				} else if (*old_type == Variant::FLOAT && new_type == Variant::INT) {
+					value = Variant((int64_t)(double)value);
+				} else {
+					WARN_PRINT(vformat("CppScript hot reload: property '%s' changed type, its value was reset to the default.", prop.name));
+					continue;
+				}
+			}
 			CppScriptVariant c_value{};
-			cppscript_variant_to_c(E->value, &c_value);
+			cppscript_variant_to_c(value, &c_value);
 			CharString name = prop.name.utf8();
 			if (new_lib->set_property(new_instance, name.get_data(), &c_value) != CPPSCRIPT_CALL_OK) {
 				new_lib->destroy_instance(new_instance);

@@ -154,3 +154,65 @@ Wave 4 — tooling:
 - Structured build logging (the module already keeps `get_build_stats()`/`get_build_history()`).
 - Regression tests for: hot reload failure keeping the old generation, ABI mismatch rejection, missing entry
   point, dependency-change invalidation, and unload-while-instances-exist.
+
+---
+
+# Wave 2 — robustness and housekeeping
+
+## 1. Problems found and fixed
+
+| # | Severity | Location | Problem | Root cause |
+|---|----------|----------|---------|------------|
+| 1 | Medium | `CppScriptInstance::prepare_reload` | A property whose declared type changed between generations was reset to the new default even when the value converts without loss (`int` → `float`). The comparison used the ABI type tag and treated any difference as incompatible. | Type identity was used as a proxy for "can be transferred". |
+| 2 | Medium | `CppScriptCompiler::_compile_uncached` / editor plugin | Every build is written to a unique file name so a loaded library is never overwritten; nothing pruned superseded builds, so the cache directory grew with every edit until the user ran *Clear CppScript Cache*. | The safety mechanism (unique names) was added without a matching lifecycle for the old files. |
+
+### Fixes
+
+1. `prepare_reload()` now converts `INT` ↔ `FLOAT` property values the way the engine does elsewhere
+   (truncating towards zero) and keeps the warning-and-default path for every other type change. The value is
+   converted *before* it is packed into the ABI variant, so the new library receives a value of the type it
+   declared.
+2. New `CppScriptCompiler::prune_cache(int p_keep_builds = 4)`:
+   - groups the cache directory by source hash (the 64-character SHA-256 prefix of `"<hash>-<pid>-<ticks>.<ext>"`),
+   - keeps the newest `p_keep_builds` artifacts per hash, ordered by modification time (the only ordering that
+     holds across editor sessions — the name embeds a PID),
+   - never touches a file reported by `is_library_loaded()`, so a loaded library and its `.d` file survive,
+   - the per-hash manifest and generated input are left alone; if an artifact is removed anyway,
+     `cached_library()` detects the missing library via `FileAccess::exists()` and simply recompiles.
+   The editor plugin calls it once at startup (`print_verbose` reports the count), which also means the cache
+   is bounded for users who never open the tool menu.
+
+## 2. Tests
+
+No test could be added and executed: the CppScript suite (`modules/cppscript/tests/run.sh`) needs a built
+editor binary plus a host toolchain driving the module, which this sandbox cannot provide. Both changes are
+stated as *implemented and compile-checked*, not as *verified at runtime*.
+
+The two behaviours to cover when a real build is available (`tests/project/run.gd` already has a reload
+section):
+
+- change `float speed` to `int speed` (and back) and assert the value survives the reload with the new type;
+- write more than `p_keep_builds` builds of one script, restart the editor plugin, and assert that the
+  directory holds `p_keep_builds` artifacts, that the loaded library is still present, and that the next
+  compile is a cache hit for the current source.
+
+## 3. Open gaps (Wave 2 remainder)
+
+- Reload still happens with `lifecycle_mutex` held (see §1.3 of the Wave 1 report). The contained fix is to
+  compile and load the new library *outside* the lock, then re-acquire it and only commit if
+  `active_calls == 0` and `library` is still the one that was compiled against; if either changed, the
+  prepared instances are destroyed and the reload returns `ERR_BUSY`. This keeps the current guarantees (no
+  library unloaded under a call, no instance swapped under a call) while shrinking the critical section
+  from "a compiler invocation" to "a pointer swap". It is deliberately not rushed: it is the most delicate
+  code path in the module and needs the runtime suite to validate.
+- No object-file cache: the cache unit is the final library, so a change to one header still recompiles the
+  whole script. A TU-level object cache is the next performance step.
+- LSP/DAP remain unimplemented and are documented as such; the editor language server side
+  (`cppscript_editor_language`) already produces the metadata either would need.
+
+### Validation (Wave 2)
+
+`cppscript_instance.cpp`, `cppscript_compiler.cpp`, `cppscript_language.cpp`, `cppscript.cpp`,
+`cppscript_runtime_api.cpp` and `editor/cppscript_editor_plugin.cpp` compile cleanly with
+`-std=c++17 -Wall -Wextra -fsyntax-only` against the full engine include set; the public header and the two
+shipped script sources still compile with `-Wall -Wextra`.

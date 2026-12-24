@@ -171,3 +171,90 @@ Wave 4 — tooling/documentation:
   introspection.
 - The `README` feature tables are manual; they should be generated from the metadata the module already
   exports.
+
+---
+
+# Wave 2 — completeness
+
+Wave 2 asks whether every feature Godot's `PhysicsServer3D` exposes behaves the way the engine expects, not
+whether the entry point exists. Two checks were run first:
+
+- **API surface:** all 133 virtual functions of `PhysicsServer3D` are implemented (0 pure virtuals missing,
+  0 empty or placeholder bodies across the 253 definitions in `physx_physics_server_3d.cpp` and the direct
+  body/space state and soft-body classes). The only "missing" name is the base class helper
+  `_body_test_motion`, which the module satisfies through `body_test_motion`.
+- **Parameter coverage:** all 12 `BodyParameter` and 14 `AreaParameter` values are handled; all 8
+  `SpaceParameter` values are stored, 6 of them reach PhysX.
+
+## 1. Problems found and fixed
+
+| # | Severity | Location | Problem | Root cause |
+|---|----------|----------|---------|------------|
+| 1 | High | `PhysXPhysicsServer3D::apply_body_sleep_threshold` | `SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD` was never read: only the module setting `physics/physx_3d/sleep_angular_threshold` was, so `physics/3d/sleep_threshold_angular` (and a script calling `space_set_param`) had no effect on bodies. | The sleep code was written against the module's own settings and never consulted the space parameters that `space_create()` had already filled in. |
+| 2 | High | same | `SPACE_PARAM_BODY_TIME_TO_SLEEP` (`physics/3d/time_before_sleep`) was mapped to `PxRigidDynamic::setStabilizationThreshold()`, which is a *kinetic energy* threshold and only has an effect when `PxSceneFlag::eENABLE_STABILIZATION` is set — this backend never sets it. The parameter therefore did nothing at all. | A time in seconds was passed to a parameter that takes an energy, and the scene flag that would have made that parameter meaningful was not enabled. |
+| 3 | Medium | `PhysXPhysicsServer3D::space_set_param` | Changing the angular threshold or the time before sleep did not re-apply anything to the bodies of the space (only the linear threshold did). | The re-apply branch listed one of the three sleep parameters. |
+| 4 | Medium | `docs` (`modules/physx/README.md`) | The README claimed both sleep parameters were "forwarded to `setSleepThreshold` and `setStabilizationThreshold`", which described behaviour that did not exist. | Documentation written ahead of the code. |
+
+### Fixes
+
+1. `apply_body_sleep_threshold()` now reads the three space parameters and combines them the only way PhysX
+   allows: since one mass-normalized kinetic energy threshold has to cover both Godot thresholds, the larger
+   of the linear and angular speeds decides the energy (`0.5 * v²`). `can_sleep == false` keeps
+   `setSleepThreshold(0)` — no kinetic energy can be below zero, which is PhysX's way of saying "never sleep".
+2. "Time before sleep" drives `PxRigidDynamic::setWakeCounter()`: the actor stays awake for that long after
+   its last interaction, then the energy test above can put it to sleep. This is the closest per-actor
+   control PhysX offers and is documented as an approximation. The meaningless `setStabilizationThreshold()`
+   call is gone.
+3. The module settings `physics/physx_3d/sleep_angular_threshold` and `physics/physx_3d/sleep_time_before_sleep`
+   are now explicit overrides: `0` (their new default) means "use the space parameter". Previously
+   `sleep_time_before_sleep` defaulted to `0.5` and took precedence over `physics/3d/time_before_sleep` while
+   having no runtime effect, so nothing depended on the old default.
+4. `space_set_param()` re-applies the sleep thresholds for all three parameters, and the README now describes
+   what the code actually does.
+
+New test: `Angular and time-before-sleep space parameters reach PhysX` — four spaces in zero gravity check
+that (a) a body translating at 3 m/s sleeps once the angular threshold is raised to 10, (b) the same body with
+the default thresholds stays awake, (c) a motionless body stays awake when the time before sleep is 5 s, and
+(d) sleeps when it is 0.05 s.
+
+## 2. Re-audited and found correct (Wave 1 backlog entries that were wrong)
+
+These were listed as open findings in the first pass. Reading the code again showed the implementation is
+already correct; they are recorded here so nobody "fixes" working code later.
+
+- `space_set_param()` is **not** a no-op stub: it stores every parameter, applies contact offsets
+  (`setContactOffset`/`setRestOffset`) to all shapes of the space, re-applies solver iterations and sleep
+  thresholds to all bodies, and documents the two parameters PhysX cannot express
+  (`SPACE_PARAM_CONTACT_RECYCLE_RADIUS`, `SPACE_PARAM_CONTACT_DEFAULT_BIAS`).
+- Ray results **do** map the triangle index through `PxTriangleMesh::getTrianglesRemap()` (and divide by two
+  for double-sided meshes, matching the doubled index list built during cooking). Cooking keeps the remap
+  (`suppressTriangleMeshRemapIndex` is left at its default of `false`).
+- `intersect_point()` emulates a point query with a 0.001-radius sphere. PhysX has no point query; the
+  epsilon is smaller than any Godot shape tolerance, so the result set matches the engine's expectations.
+- `PhysXDirectBodyState3D` applying impulses and forces immediately matches what Godot's own backends do
+  (`apply_impulse` on a body state is immediate there as well), so the ordering versus `_integrate_forces`
+  is the same as the reference implementation.
+
+## 3. Open gaps (Wave 2 remainder, documented not implemented)
+
+- **Area/trigger detection** works by polling `PxScene::overlap()` after every step
+  (`compute_area_overlaps()`), because `PhysXSimulationFilterCallback::pairFound()` suppresses any pair that
+  does not have a body on both sides — so PhysX never reports trigger pairs and
+  `PhysXSimulationEventCallback::onTrigger()` can never fire (now documented in the header instead of looking
+  like an oversight). Moving to native trigger pairs requires: emitting `PxPairFlag::eTRIGGER_DEFAULT` for
+  area pairs in the filter shader, translating `PxTriggerPair` events into `pending_area_events`, and
+  rebuilding the per-body gravity/wind override sets from those events instead of from overlap sets. That is
+  a focused, testable change but it rewrites the area monitoring path, so it needs a test round first
+  (`tests/scene/test_physx_physics_server_3d.cpp` covers deferred area callbacks today).
+- `PxController` for `CharacterBody3D`: `body_test_motion()` is implemented with sweeps; there is no
+  `PxControllerManager`. Behind a project setting this would be a separate motion path, not a bug fix.
+- Vehicle SDK (`VehicleBody3D` uses the raycast model), articulations (`PxArticulationReducedCoordinate` has
+  no Godot counterpart) and `INFO_ISLAND_COUNT` (PhysX does not expose solver islands) stay as documented
+  limitations.
+
+### Validation (Wave 2)
+
+- All 7 module TUs plus the extended test file compile cleanly with `-fsyntax-only -Wall -Wextra` (full engine
+  include set). The vendored SDK was not touched in Wave 2.
+- The new test was **not executed** (no SCons/engine binary in this sandbox); the commands are the same as in
+  §4 of the Wave 1 report.

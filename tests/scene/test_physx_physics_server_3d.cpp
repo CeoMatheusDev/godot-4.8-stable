@@ -1853,6 +1853,47 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Closed soft bodies are inflated b
 	CHECK(heights[1] > 0.8);
 }
 
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Angular and time-before-sleep space parameters reach PhysX") {
+	// Zero gravity: the bodies only move because of the velocity the test sets, so the sleep test is
+	// decided by the thresholds alone.
+	{
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.set_velocity(body, Vector3(3, 0, 0));
+		// A generous angular threshold raises the single PhysX energy threshold above the kinetic
+		// energy of the translation, which is the only way to express the Godot parameter.
+		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD, 10.0);
+		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD) == real_t(10.0));
+		space.step(120);
+		CHECK(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+	{
+		// The same motion with the default thresholds must stay awake.
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.set_velocity(body, Vector3(3, 0, 0));
+		space.step(120);
+		CHECK_FALSE(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+	{
+		// A long time before sleep keeps a motionless body awake for that long.
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP, 5.0);
+		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP) == real_t(5.0));
+		space.step(120);
+		CHECK_FALSE(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+	{
+		// ... and a short one lets it sleep well within the same amount of simulated time.
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP, 0.05);
+		space.step(120);
+		CHECK(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+}
+
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] New spaces use the project settings") {
 	ProjectSettings *settings = ProjectSettings::get_singleton();
 	const Variant old_iterations = settings->get_setting("physics/3d/solver/solver_iterations");
