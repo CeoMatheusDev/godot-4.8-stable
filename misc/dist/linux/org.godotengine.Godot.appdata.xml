@@ -4,12 +4,12 @@
   <id>org.godotengine.Godot</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Godot Engine</name>
+  <name>Wasp Engine</name>
   <summary>Multi-platform 2D and 3D game engine with a feature-rich editor</summary>
   <launchable type="desktop-id">org.godotengine.Godot.desktop</launchable>
   <description>
     <p>
-      Godot is an advanced, feature-packed, multi-platform 2D and 3D game
+      Wasp Engine is an advanced, feature-packed, Godot-compatible, multi-platform 2D and 3D game
       engine. It provides a huge set of common tools, so you can just focus on
       making your game without reinventing the wheel.
     </p>
@@ -21,12 +21,12 @@
   </description>
   <screenshots>
     <screenshot type="default" width="1279" height="758">
-      <caption>3D project loaded in the Godot Engine editor</caption>
+      <caption>3D project loaded in the Wasp Engine editor</caption>
       <image>https://docs.godotengine.org/en/stable/_images/introduction_editor.webp</image>
     </screenshot>
   </screenshots>
-  <url type="homepage">https://godotengine.org</url>
-  <url type="bugtracker">https://github.com/godotengine/godot/issues</url>
+  <url type="homepage">https://github.com/CeoMatheusDev/godot-4.8-stable</url>
+  <url type="bugtracker">https://github.com/CeoMatheusDev/godot-4.8-stable/issues</url>
   <url type="faq">https://docs.godotengine.org/en/latest/about/faq.html</url>
   <url type="help">https://docs.godotengine.org</url>
   <url type="donation">https://fund.godotengine.org</url>

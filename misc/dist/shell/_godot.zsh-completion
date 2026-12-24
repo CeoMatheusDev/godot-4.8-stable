@@ -1,6 +1,6 @@
 #compdef godot
 
-# zsh completion for the Godot editor
+# zsh completion for the Wasp editor
 # To use it, install this file as `_godot` in a directory specified in your
 # `fpath` environment variable then restart your shell.
 #
