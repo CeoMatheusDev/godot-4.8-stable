@@ -1,0 +1,91 @@
+/**************************************************************************/
+/*  cppscript_resource_format.cpp                                         */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+
+#include "cppscript_resource_format.h"
+
+#include "cppscript.h"
+#include "cppscript_language.h"
+
+#include "core/io/file_access.h"
+#include "core/config/engine.h"
+#include "core/object/script_language.h"
+
+Ref<Resource> ResourceFormatLoaderCppScript::load(const String &p_path, const String &p_original_path, Error *r_error, bool p_use_sub_threads, float *r_progress, CacheMode p_cache_mode) {
+	String load_path = p_original_path.is_empty() ? p_path : p_original_path;
+	Ref<CppScript> script;
+	script.instantiate();
+	script->set_path(load_path);
+	Error err = script->load_source_code(load_path);
+	if (err != OK) {
+		if (r_error) {
+			*r_error = err;
+		}
+		return Ref<Resource>();
+	}
+	String compiled_path = load_path + ".cppscript.bin";
+	if (!Engine::get_singleton()->is_editor_hint() && FileAccess::exists(compiled_path)) {
+		err = script->load_precompiled(compiled_path);
+		if (err != OK) {
+			if (r_error) {
+				*r_error = err;
+			}
+			return Ref<Resource>();
+		}
+	} else {
+		script->reload(false);
+	}
+	if (r_error) {
+		// Keep the resource loadable even when C++ compilation fails so the
+		// script can still be opened and edited in the script editor.
+		*r_error = OK;
+	}
+	return script;
+}
+
+void ResourceFormatLoaderCppScript::get_recognized_extensions(List<String> *p_extensions) const {
+	p_extensions->push_back("cpp");
+}
+
+bool ResourceFormatLoaderCppScript::handles_type(const String &p_type) const {
+	return p_type == "Script" || p_type == "CppScript";
+}
+
+String ResourceFormatLoaderCppScript::get_resource_type(const String &p_path) const {
+	if (p_path.get_extension().to_lower() == "cpp") {
+		return "CppScript";
+	}
+	return String();
+}
+
+Error ResourceFormatSaverCppScript::save(const Ref<Resource> &p_resource, const String &p_path, uint32_t p_flags) {
+	Ref<CppScript> script = p_resource;
+	ERR_FAIL_COND_V(script.is_null(), ERR_INVALID_PARAMETER);
+
+	Error err;
+	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
+	ERR_FAIL_COND_V_MSG(err, err, "Cannot save CppScript file '" + p_path + "'.");
+	file->store_string(script->get_source_code());
+	if (file->get_error() != OK && file->get_error() != ERR_FILE_EOF) {
+		return ERR_CANT_CREATE;
+	}
+
+	if (ScriptServer::is_reload_scripts_on_save_enabled()) {
+		CppScriptLanguage::get_singleton()->reload_tool_script(p_resource);
+	}
+	return OK;
+}
+
+void ResourceFormatSaverCppScript::get_recognized_extensions(const Ref<Resource> &p_resource, List<String> *p_extensions) const {
+	if (Object::cast_to<CppScript>(*p_resource)) {
+		p_extensions->push_back("cpp");
+	}
+}
+
+bool ResourceFormatSaverCppScript::recognize(const Ref<Resource> &p_resource) const {
+	return Object::cast_to<CppScript>(*p_resource) != nullptr;
+}

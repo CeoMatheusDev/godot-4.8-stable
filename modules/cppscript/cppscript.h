@@ -1,0 +1,112 @@
+/**************************************************************************/
+/*  cppscript.h                                                           */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+
+#pragma once
+
+#include "cppscript_compiler.h"
+
+#include "core/doc_data.h"
+#include "core/object/script_language.h"
+#include "core/os/mutex.h"
+
+class CppScriptInstance;
+
+class CppScript : public Script {
+	GDCLASS(CppScript, Script);
+
+	friend class CppScriptInstance;
+	friend class CppScriptLanguage;
+
+	String source_code;
+	String compile_error;
+	CppScriptMetadata metadata;
+	Ref<CppScriptCompiledLibrary> library;
+	HashMap<StringName, Variant> default_values;
+	HashSet<CppScriptInstance *> instances;
+	bool valid = false;
+	bool reloading = false;
+	mutable Mutex lifecycle_mutex;
+	int active_calls = 0;
+
+	// Pins the current instance/library generation while native code is in use.
+	// Reload checks active_calls while holding the same mutex.
+	class ExecutionGuard {
+		CppScript *script;
+
+	public:
+		explicit ExecutionGuard(CppScript *p_script);
+		~ExecutionGuard();
+		ExecutionGuard(const ExecutionGuard &) = delete;
+		ExecutionGuard &operator=(const ExecutionGuard &) = delete;
+	};
+
+#ifdef TOOLS_ENABLED
+	HashSet<PlaceHolderScriptInstance *> placeholders;
+	void _update_placeholders();
+#endif
+
+	void _clear_instances_from_metadata();
+	void _rebuild_default_values();
+	Error _reload(bool p_keep_state, bool p_report_errors);
+
+protected:
+	void _placeholder_erased(PlaceHolderScriptInstance *p_placeholder) override;
+	static void _bind_methods();
+
+public:
+	CppScript();
+	~CppScript();
+
+	Error load_source_code(const String &p_path);
+	Error load_precompiled(const String &p_path);
+
+	bool can_instantiate() const override;
+	Ref<Script> get_base_script() const override;
+	StringName get_global_name() const override;
+	bool inherits_script(const Ref<Script> &p_script) const override;
+	StringName get_instance_base_type() const override;
+	ScriptInstance *instance_create(Object *p_this) override;
+	PlaceHolderScriptInstance *placeholder_instance_create(Object *p_this) override;
+	bool has_source_code() const override;
+	String get_source_code() const override;
+	void set_source_code(const String &p_code) override;
+	Error reload(bool p_keep_state = false) override;
+	bool editor_can_reload_from_file() override { return true; }
+	void update_exports() override;
+
+#ifdef TOOLS_ENABLED
+	StringName get_doc_class_name() const override;
+	Vector<DocData::ClassDoc> get_documentation() const override;
+	String get_class_icon_path() const override;
+	PropertyInfo get_class_category() const override;
+#endif
+
+	bool has_method(const StringName &p_method) const override;
+	int get_script_method_argument_count(const StringName &p_method, bool *r_is_valid = nullptr) const override;
+	MethodInfo get_method_info(const StringName &p_method) const override;
+	bool is_tool() const override;
+	bool is_script_valid() const override;
+	bool is_abstract() const override;
+	ScriptLanguage *get_language() const override;
+	bool has_script_signal(const StringName &p_signal) const override;
+	void get_script_signal_list(List<MethodInfo> *r_signals) const override;
+	bool get_property_default_value(const StringName &p_property, Variant &r_value) const override;
+	void get_script_method_list(List<MethodInfo> *r_list) const override;
+	void get_script_property_list(List<PropertyInfo> *r_list) const override;
+	int get_member_line(const StringName &p_member) const override;
+	const Variant get_rpc_config() const override;
+
+	const CppScriptMetadata &get_metadata() const { return metadata; }
+	Ref<CppScriptCompiledLibrary> get_library() const { return library; }
+	const String &get_compile_error() const { return compile_error; }
+};
+
+Variant::Type cppscript_variant_type_from_name(const String &p_type);
+PropertyInfo cppscript_property_info_from_metadata(const CppScriptPropertyMetadata &p_property);
+MethodInfo cppscript_method_info_from_metadata(const CppScriptMethodMetadata &p_method);
+MethodInfo cppscript_signal_info_from_metadata(const CppScriptSignalMetadata &p_signal);

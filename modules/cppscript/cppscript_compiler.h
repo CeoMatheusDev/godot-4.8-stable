@@ -1,0 +1,93 @@
+/**************************************************************************/
+/*  cppscript_compiler.h                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+
+#pragma once
+
+#include "cppscript/cppscript_runtime.h"
+
+#include "core/object/ref_counted.h"
+#include "core/string/ustring.h"
+#include "core/variant/variant.h"
+
+struct CppScriptPropertyMetadata {
+	String name;
+	String type;
+	bool read_only = false;
+};
+
+struct CppScriptMethodMetadata {
+	String name;
+	String return_type;
+	Vector<String> args;
+};
+
+struct CppScriptSignalMetadata {
+	String name;
+	Vector<String> args;
+};
+
+struct CppScriptMetadata {
+	bool valid = false;
+	String class_name;
+	String base_name;
+	bool is_tool = false;
+	bool is_abstract = false;
+	Vector<CppScriptPropertyMetadata> properties;
+	Vector<CppScriptMethodMetadata> methods;
+	Vector<CppScriptSignalMetadata> signals;
+
+	bool has_method(const String &p_name) const;
+	bool has_property(const String &p_name) const;
+	bool has_signal(const String &p_name) const;
+};
+
+struct CppScriptDiagnostic {
+	String path;
+	int line = 0;
+	int column = 0;
+	String message;
+	bool warning = false;
+};
+
+struct CppScriptCompileResult {
+	bool success = false;
+	bool from_cache = false;
+	String output_path;
+	String error;
+	String full_output;
+	Vector<CppScriptDiagnostic> diagnostics;
+};
+
+class CppScriptCompiledLibrary : public RefCounted {
+	GDCLASS(CppScriptCompiledLibrary, RefCounted);
+
+	void *library_handle = nullptr;
+	const CppScriptLibrary *library = nullptr;
+	String library_path;
+	CppScriptMetadata metadata;
+
+	bool _load(const String &p_path);
+	~CppScriptCompiledLibrary();
+
+public:
+	static Ref<CppScriptCompiledLibrary> load(const String &p_path, String *r_error = nullptr);
+
+	const CppScriptMetadata &get_metadata() const { return metadata; }
+	const CppScriptLibrary *get_library() const { return library; }
+	const String &get_path() const { return library_path; }
+};
+
+class CppScriptCompiler {
+public:
+	static CppScriptCompileResult compile(const String &p_source, const String &p_script_path, bool p_force = false);
+	static String get_include_dir();
+	static String get_cache_dir();
+	static CppScriptMetadata parse_source_metadata(const String &p_source);
+	static void parse_diagnostics(const String &p_output, const String &p_source_path, Vector<CppScriptDiagnostic> *r_diagnostics);
+	static String library_suffix();
+};
