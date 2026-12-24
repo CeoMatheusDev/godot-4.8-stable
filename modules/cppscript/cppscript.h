@@ -99,7 +99,7 @@ class CppScript : public Script {
 
 	void _clear_instances_from_metadata();
 	void _rebuild_default_values();
-	Error _reload(bool p_keep_state, bool p_report_errors);
+	Error _reload(bool p_keep_state, bool p_report_errors, const CppScriptCompileResult *p_precompiled = nullptr);
 
 protected:
 #ifdef TOOLS_ENABLED

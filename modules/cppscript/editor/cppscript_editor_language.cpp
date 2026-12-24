@@ -31,6 +31,7 @@
 #include "cppscript_editor_language.h"
 
 #include "../cppscript_compiler.h"
+#include "../cppscript.h"
 
 #include "core/object/class_db.h"
 #include "core/string/string_name.h"
@@ -538,11 +539,18 @@ void CppScriptEditorLanguage::format_code(String &r_code, uint32_t p_from_line, 
 }
 
 bool CppScriptEditorLanguage::validate(const String &p_code, const String &p_path, List<ScriptError> *r_errors, List<Warning> *r_warnings, List<String> *r_functions, HashSet<int> *r_safe_lines) const {
+	Ref<CppScript> script = ResourceCache::get_ref(p_path);
+	if (script.is_valid()) {
+		if (script->get_source_code() != p_code) {
+			script->set_source_code(p_code);
+		}
+		script->compile_async();
+	}
 	CppScriptCompileResult result;
 	if (!CppScriptCompiler::get_validation_result(p_path, p_code, result)) {
 		if (r_functions) {
 			for (const Pair<String, int> &function : parse_functions(p_code)) {
-				r_functions->push_back(function.first);
+				r_functions->push_back(function.first + ":" + itos(function.second + 1));
 			}
 		}
 		// Compilation is requested by update_exports() after the editor has

@@ -244,7 +244,7 @@ Vector<String> read_dependencies(const String &p_path, const String &p_input) {
 	return paths;
 }
 
-bool cached_library(const String &p_manifest, String &r_library) {
+bool cached_library(const String &p_manifest, String &r_library, CppScriptCompileResult *r_result = nullptr) {
 	if (!FileAccess::exists(p_manifest)) {
 		return false;
 	}
@@ -267,6 +267,10 @@ bool cached_library(const String &p_manifest, String &r_library) {
 		String digest = dependency.get("sha256", String());
 		if (path.is_empty() || digest.is_empty() || !FileAccess::exists(path) || FileAccess::get_sha256(path) != digest) {
 			return false;
+		}
+		if (r_result) {
+			r_result->dependency_paths.push_back(path);
+			r_result->dependency_hashes.push_back(digest);
 		}
 	}
 	r_library = library;
@@ -527,7 +531,7 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 
 	MutexLock compile_lock(compiler_mutex);
 
-	if (!p_force && cached_library(manifest_path, result.output_path)) {
+	if (!p_force && cached_library(manifest_path, result.output_path, &result)) {
 		result.success = true;
 		result.from_cache = true;
 		return result;
@@ -618,6 +622,11 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 	}
 	if (exit_code != 0) {
 		if (FileAccess::exists(dependency_path)) {
+			for (const String &path : read_dependencies(dependency_path, compile_input_path)) {
+				String digest = FileAccess::get_sha256(path);
+				result.dependency_paths.push_back(path);
+				result.dependency_hashes.push_back(digest);
+			}
 			DirAccess::remove_absolute(dependency_path);
 		}
 		if (FileAccess::exists(output_path)) {
@@ -652,6 +661,8 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 			cacheable = false;
 			break;
 		}
+		result.dependency_paths.push_back(path);
+		result.dependency_hashes.push_back(digest);
 		Dictionary entry;
 		entry["path"] = path;
 		entry["sha256"] = digest;
@@ -708,9 +719,26 @@ void CppScriptCompiler::store_validation_result(const String &p_script_path, con
 bool CppScriptCompiler::get_validation_result(const String &p_script_path, const String &p_source, CppScriptCompileResult &r_result) {
 	MutexLock lock(validation_cache_mutex);
 	HashMap<String, ValidationCacheEntry>::ConstIterator entry = validation_cache.find(p_script_path);
-	if (!entry || entry->value.source != p_source) {
+	if (!entry || entry->value.source != p_source || !validation_result_is_current(entry->value.result)) {
 		return false;
 	}
 	r_result = entry->value.result;
+	return true;
+}
+
+bool CppScriptCompiler::validation_result_is_current(const CppScriptCompileResult &p_result) {
+	for (int i = 0; i < p_result.dependency_paths.size(); i++) {
+		if (i >= p_result.dependency_hashes.size()) {
+			return false;
+		}
+		bool dependency_exists = FileAccess::exists(p_result.dependency_paths[i]);
+		if (p_result.dependency_hashes[i].is_empty()) {
+			if (dependency_exists) {
+				return false;
+			}
+		} else if (!dependency_exists || FileAccess::get_sha256(p_result.dependency_paths[i]) != p_result.dependency_hashes[i]) {
+			return false;
+		}
+	}
 	return true;
 }

@@ -336,7 +336,7 @@ Error CppScript::reload(bool p_keep_state) {
 	return _reload(p_keep_state, true);
 }
 
-Error CppScript::_reload(bool p_keep_state, bool p_report_errors) {
+Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScriptCompileResult *p_precompiled) {
 	MutexLock lock(lifecycle_mutex);
 	// Native calls may call back into Godot and request a reload themselves.
 	// Also reject reloads while another thread is using this generation.
@@ -360,7 +360,7 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors) {
 
 	CppScriptMetadata parsed_source = CppScriptCompiler::parse_source_metadata(source_code);
 
-	CppScriptCompileResult result = CppScriptCompiler::compile(source_code, path, false);
+	CppScriptCompileResult result = p_precompiled ? *p_precompiled : CppScriptCompiler::compile(source_code, path, false);
 	if (result.success) {
 		Ref<CppScriptCompiledLibrary> old_library = library;
 		if (library.is_valid() && library->get_path() == result.output_path) {
@@ -381,7 +381,10 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors) {
 		Ref<CppScriptCompiledLibrary> new_library = CppScriptCompiledLibrary::load(result.output_path, &load_error);
 		if (new_library.is_null()) {
 			// The cached binary may be stale. Force a rebuild and retry once.
-			CppScriptCompileResult forced = CppScriptCompiler::compile(source_code, path, true);
+			CppScriptCompileResult forced;
+			if (!p_precompiled) {
+				forced = CppScriptCompiler::compile(source_code, path, true);
+			}
 			if (forced.success) {
 				new_library = CppScriptCompiledLibrary::load(forced.output_path, &load_error);
 			}
@@ -488,7 +491,7 @@ void CppScript::compile_async() {
 		compile_source = source_code;
 		compile_path = get_path();
 		if (requested_generation == generation && async_path == compile_path && async_source == compile_source &&
-				(async_compile_thread.is_started() || (result_generation == generation && async_result.success))) {
+				(async_compile_thread.is_started() || (result_generation == generation && CppScriptCompiler::validation_result_is_current(async_result)))) {
 			return;
 		}
 		requested_generation = generation;
@@ -583,7 +586,20 @@ void CppScript::_finish_async_compile() {
 	if (result.success) {
 		// The native compile has completed on the worker. Reload now consumes the
 		// manifest cache and performs only library loading and instance swapping.
-		compile_applied = _reload(true, false) == OK;
+		Error reload_error = _reload(true, false, &result);
+		compile_applied = reload_error == OK;
+		if (reload_error == ERR_BUSY) {
+			// Native calls can outlive the editor event that requested the reload.
+			// Retry on the next deferred turn, after the active call has unwound.
+			MutexLock lock(async_compile_mutex);
+			async_result = result;
+			async_result_source = result_source;
+			async_result_path = result_path;
+			result_generation = completed_generation;
+			async_result_ready = true;
+			call_deferred(SNAME("_finish_async_compile"));
+			return;
+		}
 	} else {
 		MutexLock lock(lifecycle_mutex);
 		compile_error = result.error;
