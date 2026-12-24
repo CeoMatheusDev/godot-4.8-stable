@@ -285,11 +285,6 @@
 /modules/xatlas_unwrap/**/SCsub               @godotengine/rendering @godotengine/buildsystem
 
 ## Scripting
-/modules/cppscript/                            @CeoMatheusDev @godotengine/gdscript
-/modules/cppscript/**/*.py                     @CeoMatheusDev @godotengine/gdscript @godotengine/buildsystem
-/modules/cppscript/**/SCsub                    @CeoMatheusDev @godotengine/gdscript @godotengine/buildsystem
-/modules/cppscript/editor/                     @CeoMatheusDev @godotengine/gdscript @godotengine/editor
-/modules/cppscript/tests/                      @CeoMatheusDev @godotengine/gdscript @godotengine/tests @godotengine/buildsystem
 /modules/gdscript/                            @godotengine/gdscript
 /modules/gdscript/**/*.py                     @godotengine/gdscript @godotengine/buildsystem
 /modules/gdscript/**/SCsub                    @godotengine/gdscript @godotengine/buildsystem

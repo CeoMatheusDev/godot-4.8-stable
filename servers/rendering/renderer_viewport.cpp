@@ -242,11 +242,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			switch (scaling_3d_mode) {
 				case RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR:
 				case RSE::VIEWPORT_SCALING_3D_MODE_NEAREST:
-					// The internal resolution is clamped against the active device limit below.
+					// Clamp 3D rendering resolution to reasonable values supported on most hardware.
+					// This prevents freezing the engine or outright crashing on lower-end GPUs.
 					target_width = p_viewport->size.width;
 					target_height = p_viewport->size.height;
-					render_width = int(MAX(MIN(target_width * (double)scaling_3d_scale, (double)INT32_MAX), 1.0));
-					render_height = int(MAX(MIN(target_height * (double)scaling_3d_scale, (double)INT32_MAX), 1.0));
+					render_width = CLAMP(target_width * scaling_3d_scale, 1, 16384);
+					render_height = CLAMP(target_height * scaling_3d_scale, 1, 16384);
 					break;
 				case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL:
 				case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
@@ -254,8 +255,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
 					target_width = p_viewport->size.width;
 					target_height = p_viewport->size.height;
-					render_width = int(MAX(MIN(target_width * (double)scaling_3d_scale, (double)INT32_MAX), 1.0)); // target_width / (target_width * scaling)
-					render_height = int(MAX(MIN(target_height * (double)scaling_3d_scale, (double)INT32_MAX), 1.0));
+					render_width = MAX(target_width * scaling_3d_scale, 1.0); // target_width / (target_width * scaling)
+					render_height = MAX(target_height * scaling_3d_scale, 1.0);
 					break;
 				case RSE::VIEWPORT_SCALING_3D_MODE_OFF:
 					target_width = p_viewport->size.width;
@@ -273,20 +274,6 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					render_width = target_width;
 					render_height = target_height;
 					break;
-			}
-
-			// Keep internal render targets within the active device's texture limit.
-			// The previous fixed 16384 cap was too low on capable devices and could
-			// still exceed the limit on devices with smaller maximum textures.
-#ifdef RD_ENABLED
-			const int max_render_size = int(RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURE_SIZE_2D));
-#else
-			const int max_render_size = 16384;
-#endif
-			if (render_width > max_render_size || render_height > max_render_size) {
-				WARN_PRINT_ONCE(vformat("3D render resolution exceeds the active renderer's texture limit (%d); clamping the internal render size.", max_render_size));
-				render_width = MIN(render_width, max_render_size);
-				render_height = MIN(render_height, max_render_size);
 			}
 
 			uint32_t jitter_phase_count = 0;
@@ -1125,15 +1112,15 @@ void RendererViewport::viewport_set_anisotropic_filtering_level(RID p_viewport, 
 void RendererViewport::viewport_set_scaling_3d_scale(RID p_viewport, float p_scaling_3d_scale) {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
-	ERR_FAIL_COND_MSG(!Math::is_finite(p_scaling_3d_scale), "3D scaling factor must be finite.");
 
-	// Keep a useful minimum, while allowing higher quality scales on capable GPUs.
-	p_scaling_3d_scale = MAX(p_scaling_3d_scale, 0.1f);
-	if (viewport->scaling_3d_scale == p_scaling_3d_scale) {
+	// Clamp to reasonable values that are actually useful.
+	// Values above 2.0 don't serve a practical purpose since the viewport
+	// isn't displayed with mipmaps.
+	if (viewport->scaling_3d_scale == CLAMP(p_scaling_3d_scale, 0.1, 2.0)) {
 		return;
 	}
 
-	viewport->scaling_3d_scale = p_scaling_3d_scale;
+	viewport->scaling_3d_scale = CLAMP(p_scaling_3d_scale, 0.1, 2.0);
 	_configure_3d_render_buffers(viewport);
 }
 

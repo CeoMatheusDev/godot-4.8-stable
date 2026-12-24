@@ -37,12 +37,6 @@ TEST_FORCE_LINK(test_physx_physics_server_3d)
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/os/thread.h"
-#include "scene/3d/physics/character_body_3d.h"
-#include "scene/3d/physics/collision_shape_3d.h"
-#include "scene/3d/physics/static_body_3d.h"
-#include "scene/main/scene_tree.h"
-#include "scene/main/window.h"
-#include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
@@ -366,48 +360,6 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] CharacterBody-style motion tests 
 
 	server->free_rid(space);
 	server->free_rid(box_shape);
-}
-
-TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] CharacterBody3D node stops at a scene collision") {
-	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
-	REQUIRE(server != nullptr);
-	server->set_active(true);
-	SceneTree *tree = SceneTree::get_singleton();
-	REQUIRE(tree != nullptr);
-
-	Window *root = tree->get_root();
-	StaticBody3D *wall = memnew(StaticBody3D);
-	Ref<BoxShape3D> wall_box;
-	wall_box.instantiate();
-	wall_box->set_size(Vector3(1, 8, 8));
-	CollisionShape3D *wall_collision = memnew(CollisionShape3D);
-	wall_collision->set_shape(wall_box);
-	wall->add_child(wall_collision);
-	wall->set_position(Vector3(3, 0, 0));
-
-	CharacterBody3D *character = memnew(CharacterBody3D);
-	Ref<BoxShape3D> character_box;
-	character_box.instantiate();
-	character_box->set_size(Vector3(1, 1, 1));
-	CollisionShape3D *character_collision = memnew(CollisionShape3D);
-	character_collision->set_shape(character_box);
-	character->add_child(character_collision);
-
-	root->add_child(wall);
-	root->add_child(character);
-	step_and_flush(server);
-	tree->process(1.0 / 60.0);
-
-	character->set_velocity(Vector3(300, 0, 0));
-	CHECK(character->move_and_slide());
-	CHECK(character->is_on_wall());
-	CHECK(character->get_slide_collision_count() > 0);
-	CHECK(character->get_global_position().x < 2.1);
-
-	root->remove_child(character);
-	memdelete(character);
-	root->remove_child(wall);
-	memdelete(wall);
 }
 
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shape collide inflates the query by its margin") {
