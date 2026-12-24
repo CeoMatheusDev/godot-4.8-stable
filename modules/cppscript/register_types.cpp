@@ -46,12 +46,12 @@
 #endif
 
 #include "core/config/project_settings.h"
-#include "servers/display/display_server.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
+#include "servers/display/display_server.h"
 
 static CppScriptLanguage *script_language_cpp = nullptr;
 static Ref<ResourceFormatLoaderCppScript> resource_loader_cpp;

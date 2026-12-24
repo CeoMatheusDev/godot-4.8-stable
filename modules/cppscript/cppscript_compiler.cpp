@@ -752,8 +752,12 @@ CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_sour
 		}
 		for (String d : def_list) {
 			d = d.strip_edges();
-			if (d.is_empty()) continue;
-			if (!d.begins_with("-D")) d = "-D" + d;
+			if (d.is_empty()) {
+				continue;
+			}
+			if (!d.begins_with("-D")) {
+				d = "-D" + d;
+			}
 			args.push_back(d);
 		}
 	}

@@ -43,8 +43,8 @@
 #include <sstream>
 #include <string>
 #include <tuple>
-#include <unordered_map>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -298,7 +298,6 @@ public:
 // ---------------------------------------------------------------------------
 
 namespace detail {
-
 
 template <typename Class>
 struct LibraryHolder;

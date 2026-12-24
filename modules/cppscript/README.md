@@ -98,7 +98,7 @@ No additional steps — the module registers itself in `register_types.cpp`.
 
 ## Quick Start
 
-1. **Configure SDK path** (only if auto-detection fails):  
+1. **Configure SDK path** (only if auto-detection fails):
    `Project Settings → cppscript/compiler/include_path = res://modules/cppscript/include`.
 
 2. **Create script:** `File → Create Script → CppScript`, choose base type.

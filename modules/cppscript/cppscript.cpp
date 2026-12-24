@@ -34,13 +34,13 @@
 #include "cppscript_language.h"
 #include "cppscript_runtime_api.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
-#include "core/config/engine.h"
-#include "core/object/class_db.h"
 #include "core/object/callable_mp.h"
+#include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
@@ -629,7 +629,6 @@ void CppScript::_start_async_compile(const String &p_source, const String &p_pat
 		call_deferred(SNAME("_finish_async_compile"));
 	}
 }
-
 
 void CppScript::_async_compile_thread(void *p_userdata) {
 	AsyncCompileContext *context = static_cast<AsyncCompileContext *>(p_userdata);
