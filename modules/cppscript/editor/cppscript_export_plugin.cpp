@@ -45,14 +45,6 @@ void CppScriptExportPlugin::_export_file(const String &p_path, const String &p_t
 	}
 
 	Ref<EditorExportPlatform> platform = get_export_platform();
-	// The current compiler configuration builds for the host. Reject other
-	// targets until a target-specific toolchain is configured.
-	if (OS::get_singleton()->get_name() != "Linux" || !OS::get_singleton()->has_feature("x86_64") || !p_features.has("linux") || !p_features.has("x86_64")) {
-		if (platform.is_valid()) {
-			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, "CppScript", vformat("Cannot export %s: CppScript export currently requires a Linux x86_64 host and target.", p_path));
-		}
-		return;
-	}
 
 	CppScriptCompileResult result = CppScriptCompiler::compile(source, p_path, false);
 	if (!result.success) {

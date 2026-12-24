@@ -71,6 +71,12 @@ class CppScript : public Script {
 	bool async_result_ready = false;
 	bool async_reload_requested = false;
 	bool async_skip_next_validation = false;
+	String async_skip_next_validation_source;
+	uint64_t async_thread_generation = 0;
+	uint64_t async_applied_generation = 0;
+	String async_applied_output_path;
+	bool async_applied_success = false;
+	bool async_applied_has_value = false;
 	struct AsyncCompileContext {
 		CppScript *script = nullptr;
 		String source;

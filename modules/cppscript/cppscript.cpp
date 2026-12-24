@@ -484,9 +484,20 @@ void CppScript::compile_async() {
 }
 
 void CppScript::compile_for_validation(const String &p_source) {
-	if (async_skip_next_validation) {
-		async_skip_next_validation = false;
-		return;
+	{
+		MutexLock lock(async_compile_mutex);
+		if (async_skip_next_validation) {
+			if (async_skip_next_validation_source == p_source) {
+				async_skip_next_validation = false;
+				async_skip_next_validation_source.clear();
+				return;
+			}
+			// Validation source differs from the one we intended to skip (e.g. a tool
+			// script was edited while the previous compilation finished). Do not skip
+			// this validation so the new edit still gets diagnostics.
+			async_skip_next_validation = false;
+			async_skip_next_validation_source.clear();
+		}
 	}
 	_request_async_compile(p_source, false);
 }
@@ -519,6 +530,13 @@ void CppScript::_request_async_compile(const String &p_source, bool p_reload, bo
 		requested_generation = generation;
 		if (!p_force && result_generation == generation && CppScriptCompiler::validation_result_is_current(async_result)) {
 			if (p_reload) {
+				// Prevent the editor validate -> update_exports -> compile_async loop:
+				// if this exact generation/result was already applied, do not schedule
+				// another reload. A test can call compile_async() twice without changing
+				// the source and must not receive a second compilation_finished.
+				if (async_applied_has_value && async_applied_generation == generation && async_applied_success == async_result.success && async_applied_output_path == async_result.output_path) {
+					return;
+				}
 				async_result_ready = true;
 				call_deferred(SNAME("_finish_async_compile"));
 			}
@@ -540,10 +558,15 @@ void CppScript::_start_async_compile(const String &p_source, const String &p_pat
 	context->force = p_force;
 	Thread::Settings settings;
 	settings.priority = Thread::PRIORITY_LOW;
+	{
+		MutexLock lock(async_compile_mutex);
+		async_thread_generation = p_generation;
+	}
 	Thread::ID thread_id = async_compile_thread.start(&CppScript::_async_compile_thread, context, settings);
 	if (thread_id == Thread::UNASSIGNED_ID) {
 		memdelete(context);
 		MutexLock lock(async_compile_mutex);
+		async_thread_generation = 0;
 		async_result = CppScriptCompileResult();
 		async_result.error = "Could not start the CppScript compiler worker thread.";
 		async_result_source = p_source;
@@ -572,8 +595,23 @@ void CppScript::_async_compile_thread(void *p_userdata) {
 }
 
 void CppScript::_finish_async_compile() {
+	// Avoid blocking the main thread if a newer compilation was started while a
+	// reload was waiting on a timer (ERR_BUSY retry). The timer's timeout would
+	// otherwise call wait_to_finish() on the new worker and freeze the editor.
+	// If the worker thread has not yet delivered its result, do not wait.
 	if (async_compile_thread.is_started()) {
+		{
+			MutexLock lock(async_compile_mutex);
+			if (async_thread_generation != 0 && result_generation != async_thread_generation) {
+				async_result_ready = false; // descarta o resultado antigo
+				return;
+			}
+		}
 		async_compile_thread.wait_to_finish();
+		{
+			MutexLock lock(async_compile_mutex);
+			async_thread_generation = 0;
+		}
 	}
 
 	CppScriptCompileResult result;
@@ -665,11 +703,22 @@ void CppScript::_finish_async_compile() {
 	}
 
 	_update_placeholders();
+	{
+		MutexLock lock(async_compile_mutex);
+		async_applied_generation = completed_generation;
+		async_applied_output_path = result.output_path;
+		async_applied_success = result.success;
+		async_applied_has_value = true;
+	}
 	emit_signal(SNAME("compilation_finished"), compile_applied);
 	if (ScriptEditor::get_singleton()) {
 		ScriptEditorBase *resource_editor = ScriptEditor::get_singleton()->get_script_container()->get_resource_editor(Ref<Resource>(this));
 		if (resource_editor) {
-			async_skip_next_validation = true;
+			{
+				MutexLock lock(async_compile_mutex);
+				async_skip_next_validation = true;
+				async_skip_next_validation_source = result_source;
+			}
 			resource_editor->validate_script();
 		}
 	}

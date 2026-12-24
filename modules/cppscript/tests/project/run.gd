@@ -163,6 +163,32 @@ func _run() -> void:
 		await process_frame
 	var restored_compiler_succeeded: bool = compile_results["restored_compiler"]
 	ok = ok and missing_compiler_failed and restored_compiler_succeeded
+	# Calling compile_async twice without changing the source must not emit a second signal.
+	# This guards the editor cycle: _finish_async_compile -> validate -> update_exports -> compile_async.
+	var double_source := saved_source + "\n// double_call_guard"
+	script.set_source_code(double_source)
+	compile_results.clear()
+	script.compilation_finished.connect(_record_compile_result.bind("double_first"), CONNECT_ONE_SHOT)
+	script.compile_async()
+	while not compile_results.has("double_first"):
+		await process_frame
+	ok = ok and compile_results["double_first"]
+	var double_second_count := [0]
+	var double_second_cb := func(success): double_second_count[0] += 1
+	script.compilation_finished.connect(double_second_cb)
+	script.compile_async()
+	script.compile_async()
+	await create_timer(0.4).timeout
+	script.compilation_finished.disconnect(double_second_cb)
+	# Second call without source change must be suppressed.
+	ok = ok and double_second_count[0] == 0
+	script.set_source_code(saved_source)
+	compile_results.clear()
+	script.compilation_finished.connect(_record_compile_result.bind("double_restore"), CONNECT_ONE_SHOT)
+	script.compile_async()
+	while not compile_results.has("double_restore"):
+		await process_frame
+	ok = ok and compile_results["double_restore"]
 	var temporary := Node.new()
 	temporary.name = "Temporary"
 	node.add_child(temporary)
