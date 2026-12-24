@@ -389,6 +389,16 @@ void PhysXPhysicsServer3D::release_shape_meshes(PhysXShape3D *p_shape) {
 // Cooks a convex hull. If PhysX rejects the first attempt, retries with settings that tolerate
 // near-degenerate input and hulls that exceed the 255 vertex limit. Returns null if all attempts fail.
 static physx::PxConvexMesh *physx_cook_convex_hull(const LocalVector<physx::PxVec3> &p_points) {
+	// A volume needs at least four finite, non-coplanar points. PhysX reports
+	// invalid descriptors directly to stderr, even when Godot errors are muted.
+	if (p_points.size() < 4) {
+		return nullptr;
+	}
+	for (const physx::PxVec3 &point : p_points) {
+		if (!point.isFinite()) {
+			return nullptr;
+		}
+	}
 	const physx::PxConvexFlags attempts[] = {
 		physx::PxConvexFlags(physx::PxConvexFlag::eCOMPUTE_CONVEX),
 		physx::PxConvexFlags(physx::PxConvexFlag::eCOMPUTE_CONVEX | physx::PxConvexFlag::ePLANE_SHIFTING),
