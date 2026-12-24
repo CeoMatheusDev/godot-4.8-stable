@@ -1396,10 +1396,16 @@ void PhysXPhysicsServer3D::ensure_space_scene(PhysXSpace3D *p_space) {
 		scene_desc.frictionCorrelationDistance = (physx::PxReal)PhysXProjectSettings::contact_recycle_radius;
 	}
 	if (PhysXProjectSettings::enable_gpu_dynamics) {
-		// PhysX rejects eENABLE_GPU_DYNAMICS without a CUDA context manager, and createScene() then
-		// fails and leaves the space without a scene. GPU dynamics needs the CUDA build of PhysX
-		// (nvcc-compiled .cu sources), which this module does not build: run on the CPU and say so once.
-		WARN_PRINT_ONCE("PhysX GPU dynamics (physics/physx_3d/enable_gpu_dynamics) needs a CUDA build of PhysX, which is not compiled in. Falling back to CPU dynamics.");
+		physx::PxCudaContextManager *cuda_ctx = physx_get_cuda_context_manager();
+		if (cuda_ctx != nullptr) {
+			scene_desc.cudaContextManager = cuda_ctx;
+			scene_desc.flags |= physx::PxSceneFlag::eENABLE_GPU_DYNAMICS;
+		} else {
+			// PhysX rejects eENABLE_GPU_DYNAMICS without a CUDA context manager, and createScene()
+			// then fails and leaves the space without a scene. Without a CUDA build (physx_gpu=yes)
+			// or a usable GPU, run on the CPU and say so once.
+			WARN_PRINT_ONCE("PhysX GPU dynamics (physics/physx_3d/enable_gpu_dynamics) is not available in this build (needs a physx_gpu=yes build and a CUDA-capable GPU). Falling back to CPU dynamics.");
+		}
 	}
 	p_space->scene = physx_get_physics()->createScene(scene_desc);
 	ERR_FAIL_NULL(p_space->scene);

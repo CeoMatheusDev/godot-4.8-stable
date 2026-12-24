@@ -50,6 +50,9 @@ void PhysXProjectSettings::register_settings() {
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_time_before_sleep", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
 	GLOBAL_DEF("physics/physx_3d/enable_soft_body_self_collision", true);
 	GLOBAL_DEF("physics/physx_3d/enable_gpu_dynamics", false);
+	GLOBAL_DEF("physics/physx_3d/omnipvd_enable", false);
+	GLOBAL_DEF("physics/physx_3d/omnipvd_file", "user://physx_omnipvd.omni");
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::STRING, "physics/physx_3d/omnipvd_file", PROPERTY_HINT_FILE, "*.omni"));
 	GLOBAL_DEF("physics/physx_3d/pvd_enable", false);
 	GLOBAL_DEF("physics/physx_3d/pvd_host", "127.0.0.1");
 	GLOBAL_DEF("physics/physx_3d/pvd_port", 5425);
@@ -71,6 +74,8 @@ void PhysXProjectSettings::read_settings() {
 	sleep_time_before_sleep = GLOBAL_GET("physics/physx_3d/sleep_time_before_sleep");
 	enable_soft_body_self_collision = GLOBAL_GET("physics/physx_3d/enable_soft_body_self_collision");
 	enable_gpu_dynamics = GLOBAL_GET("physics/physx_3d/enable_gpu_dynamics");
+	omnipvd_enable = GLOBAL_GET("physics/physx_3d/omnipvd_enable");
+	omnipvd_file = GLOBAL_GET("physics/physx_3d/omnipvd_file");
 	pvd_enable = GLOBAL_GET("physics/physx_3d/pvd_enable");
 	pvd_host = GLOBAL_GET("physics/physx_3d/pvd_host");
 	pvd_port = GLOBAL_GET("physics/physx_3d/pvd_port");

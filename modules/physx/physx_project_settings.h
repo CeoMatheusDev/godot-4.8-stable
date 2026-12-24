@@ -44,6 +44,8 @@ public:
 	static inline bool enable_soft_body_self_collision = true;
 	static inline bool enable_gpu_dynamics = false;
 	// PhysX Visual Debugger (PVD) connection, established once at startup.
+	static inline bool omnipvd_enable = false;
+	static inline String omnipvd_file = "user://physx_omnipvd.omni";
 	static inline bool pvd_enable = false;
 	static inline String pvd_host = "127.0.0.1";
 	static inline int pvd_port = 5425;
