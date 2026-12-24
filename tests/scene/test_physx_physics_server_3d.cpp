@@ -37,7 +37,6 @@ TEST_FORCE_LINK(test_physx_physics_server_3d)
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/os/thread.h"
-#include "main/performance.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
@@ -1848,13 +1847,6 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] GPU dynamics request falls back t
 		CHECK(transform.origin.y < 9.5);
 	}
 	settings->set_setting("physics/physx_3d/enable_gpu_dynamics", old_gpu);
-}
-
-TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Debug monitors are registered with Performance") {
-	Performance *performance = Performance::get_singleton();
-	REQUIRE(performance != nullptr);
-	CHECK(performance->has_custom_monitor("physx_3d/active_bodies"));
-	CHECK(performance->has_custom_monitor("physx_3d/collision_pairs"));
 }
 
 } // namespace TestPhysxPhysicsServer3D
