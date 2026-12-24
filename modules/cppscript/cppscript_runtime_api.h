@@ -65,7 +65,7 @@ public:
 const CppScriptAPI *cppscript_get_runtime_api();
 
 // Convert between the stable C ABI and Godot's Variant representation.
-struct Variant;
+class Variant;
 Variant cppscript_variant_from_c(const CppScriptVariant &p_variant);
 void cppscript_variant_to_c(const Variant &p_variant, CppScriptVariant *r_variant);
 
