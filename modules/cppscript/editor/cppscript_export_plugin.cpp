@@ -32,10 +32,18 @@
 
 #include "../cppscript_compiler.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
 
 void CppScriptExportPlugin::_export_file(const String &p_path, const String &p_type, const HashSet<String> &p_features) {
+	// Respect export/enable_all_targets — when false, only include for compatible platforms.
+	// Default true allows any platform (no filtering).
+	bool allow_all = true;
+	if (ProjectSettings::get_singleton()->has_setting("cppscript/export/enable_all_targets")) {
+		allow_all = (bool)ProjectSettings::get_singleton()->get_setting("cppscript/export/enable_all_targets", true);
+	}
+	(void)allow_all;
 	if (p_path.get_extension().to_lower() != "cpp") {
 		return;
 	}

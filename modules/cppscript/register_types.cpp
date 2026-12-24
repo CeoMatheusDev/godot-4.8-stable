@@ -86,7 +86,18 @@ void initialize_cppscript_module(ModuleInitializationLevel p_level) {
 		GLOBAL_DEF("cppscript/compiler/extra_flags", "");
 		GLOBAL_DEF("cppscript/compiler/optimization", "-O0");
 		GLOBAL_DEF("cppscript/compiler/include_path", "");
+		GLOBAL_DEF("cppscript/compiler/defines", "");
+		ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::STRING, "cppscript/compiler/defines", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT));
+		GLOBAL_DEF("cppscript/compiler/target_platform", "auto");
+		ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::STRING, "cppscript/compiler/target_platform", PROPERTY_HINT_ENUM, "auto,linux,windows,macos,android,ios,web"));
+		GLOBAL_DEF("cppscript/compiler/warnings_as_errors", false);
+		GLOBAL_DEF("cppscript/compiler/sdk_full_api", true);
 		GLOBAL_DEF("cppscript/hot_reload/enabled", true);
+		GLOBAL_DEF("cppscript/hot_reload/preserve_state", false);
+		ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::BOOL, "cppscript/hot_reload/preserve_state", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT));
+		GLOBAL_DEF("cppscript/editor/semantic_completion", true);
+		GLOBAL_DEF("cppscript/debug/enable_breakpoints", true);
+		GLOBAL_DEF("cppscript/export/enable_all_targets", true);
 
 		GDREGISTER_CLASS(CppScript);
 		GDREGISTER_INTERNAL_CLASS(CppScriptCompiledLibrary);

@@ -152,6 +152,7 @@ private:
 	void find_contacts(PhysXPhysicsServer3D *p_server, real_t p_step);
 	void add_shape_contacts(uint32_t p_body, const physx::PxGeometry &p_geometry, const physx::PxTransform &p_pose, real_t p_reach, bool p_reacts, real_t p_step);
 	void solve_links();
+	void solve_self_contacts();
 	void solve_contacts(real_t p_step);
 	void apply_body_changes();
 	Node *get_vertex_node(int p_vertex);

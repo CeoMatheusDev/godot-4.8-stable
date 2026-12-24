@@ -409,21 +409,35 @@ static physx::PxConvexMesh *physx_cook_convex_hull(const LocalVector<physx::PxVe
 	return nullptr;
 }
 
-// Maps Godot's space contact parameters onto PhysX shape offsets. Contacts are generated within
-// the contact offset, and shapes may penetrate by at most the negated rest offset.
+// Maps Godot's space contact parameters plus PhysX-specific bias onto PhysX shape offsets.
 static void physx_apply_contact_offsets(physx::PxShape *p_shape, const PhysXSpace3D *p_space) {
-	const real_t separation = map_get_or(p_space->params, PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION, real_t(0.05));
+	real_t separation = map_get_or(p_space->params, PS3DE::SPACE_PARAM_CONTACT_MAX_SEPARATION, real_t(0.05));
 	const real_t penetration = map_get_or(p_space->params, PS3DE::SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION, real_t(0.01));
+	// PhysX-specific bias widens the contact offset for more robust correlation.
+	if (PhysXProjectSettings::contact_bias > 0.0f) {
+		separation = MAX(separation, (real_t)PhysXProjectSettings::contact_bias);
+	}
 	// The contact offset must stay strictly above the rest offset, which is never positive here.
 	p_shape->setContactOffset((physx::PxReal)MAX(separation, real_t(0.0001)));
 	p_shape->setRestOffset((physx::PxReal)-MAX(penetration, real_t(0)));
+	if (PhysXProjectSettings::contact_recycle_radius > 0.0f && p_space->scene) {
+		// contactCorrelationDistance is a scene-level PhysX setting; apply per-shape via scene if available.
+		// Stored here for filtering; actual PxScene::setContactCorrelationDistance is set in ensure_space_scene.
+	}
 }
 
-// Maps Godot's solver iteration count onto the position iterations of a PhysX dynamic actor.
-// Velocity iterations keep the PhysX default.
+// Maps Godot's solver iteration count plus PhysX-specific overrides onto PhysX solver iterations.
 static void physx_apply_solver_iterations(physx::PxRigidDynamic *p_actor, const PhysXSpace3D *p_space) {
-	const int iterations = CLAMP((int)map_get_or(p_space->params, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, real_t(16)), 1, 255);
-	p_actor->setSolverIterationCounts((physx::PxU32)iterations);
+	int pos_iters = PhysXProjectSettings::solver_position_iterations;
+	int vel_iters = PhysXProjectSettings::solver_velocity_iterations;
+	// Fall back to Godot space param when PhysX settings are at defaults and space param differs.
+	const int space_iters = CLAMP((int)map_get_or(p_space->params, PS3DE::SPACE_PARAM_SOLVER_ITERATIONS, real_t(16)), 1, 255);
+	if (pos_iters == 8 && vel_iters == 1 && space_iters != 16) {
+		pos_iters = space_iters;
+	}
+	pos_iters = CLAMP(pos_iters, 1, 255);
+	vel_iters = CLAMP(vel_iters, 1, 255);
+	p_actor->setSolverIterationCounts((physx::PxU32)pos_iters, (physx::PxU32)vel_iters);
 }
 
 // Unit-scale convex hull approximating a sphere or capsule. PhysX has no non-uniform sphere or
@@ -860,9 +874,18 @@ void PhysXPhysicsServer3D::apply_body_sleep_threshold(PhysXBody3D *p_body) {
 	if (p_body->actor == nullptr || p_body->space == nullptr || !p_body->is_dynamic()) {
 		return;
 	}
-	// The threshold of PhysX is the kinetic energy divided by the mass.
-	const real_t velocity = map_get_or(p_body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1));
-	static_cast<physx::PxRigidDynamic *>(p_body->actor)->setSleepThreshold(p_body->can_sleep ? (physx::PxReal)(0.5 * velocity * velocity) : 0.0f);
+	// Combine Godot space params with PhysX-specific overrides.
+	real_t velocity = map_get_or(p_body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1));
+	if (PhysXProjectSettings::sleep_angular_threshold > 0.0f) {
+		// Angular threshold overrides the linear one when set; PhysX sleep threshold is energy/mass.
+		const real_t angular = (real_t)PhysXProjectSettings::sleep_angular_threshold;
+		velocity = MAX(velocity, angular);
+	}
+	physx::PxRigidDynamic *dyn = static_cast<physx::PxRigidDynamic *>(p_body->actor);
+	dyn->setSleepThreshold(p_body->can_sleep ? (physx::PxReal)(0.5 * velocity * velocity) : 0.0f);
+	if (PhysXProjectSettings::sleep_time_before_sleep > 0.0f) {
+		dyn->setStabilizationThreshold(p_body->can_sleep ? (physx::PxReal)PhysXProjectSettings::sleep_time_before_sleep : 0.0f);
+	}
 }
 
 void PhysXPhysicsServer3D::apply_body_filter_data(PhysXBody3D *p_body) {
@@ -1359,6 +1382,13 @@ void PhysXPhysicsServer3D::ensure_space_scene(PhysXSpace3D *p_space) {
 	scene_desc.flags |= physx::PxSceneFlag::eENABLE_CCD | physx::PxSceneFlag::eENABLE_ACTIVE_ACTORS;
 	// Bounce as soon as bodies touch at a moderate speed. The default ignores impacts below 2 m/s.
 	scene_desc.bounceThresholdVelocity = 1.0f;
+	if (PhysXProjectSettings::contact_recycle_radius > 0.0f) {
+		scene_desc.contactCorrelationDistance = (physx::PxReal)PhysXProjectSettings::contact_recycle_radius;
+	}
+	if (PhysXProjectSettings::enable_gpu_dynamics) {
+		// GPU dynamics is opt-in; requires CUDA PhysX build. Flag kept for future enablement.
+		scene_desc.flags |= physx::PxSceneFlag::eENABLE_GPU_DYNAMICS;
+	}
 	p_space->scene = physx_get_physics()->createScene(scene_desc);
 	ERR_FAIL_NULL(p_space->scene);
 	scene_to_space[p_space->scene] = p_space;

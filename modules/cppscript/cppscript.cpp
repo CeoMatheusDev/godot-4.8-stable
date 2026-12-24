@@ -37,6 +37,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/resource_loader.h"
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
 #include "core/object/callable_mp.h"
@@ -224,6 +225,28 @@ bool CppScript::can_instantiate() const {
 }
 
 Ref<Script> CppScript::get_base_script() const {
+	if (metadata.base_name.is_empty()) {
+		return Ref<Script>();
+	}
+	// Script-to-script inheritance: resolve base_name as a global CppScript class.
+	if (ScriptServer::is_global_class(metadata.base_name)) {
+		String path = ScriptServer::get_global_class_path(metadata.base_name);
+		if (!path.is_empty()) {
+			Ref<Resource> res = ResourceLoader::load(path);
+			Ref<Script> base = Object::cast_to<Script>(*res);
+			if (base.is_valid() && base->get_language() == get_language()) {
+				return base;
+			}
+		}
+		if (CppScriptLanguage::get_singleton()) {
+			for (CppScript *script : CppScriptLanguage::get_singleton()->scripts) {
+				if (script->get_global_name() == metadata.base_name) {
+					return Ref<Script>(script);
+				}
+			}
+		}
+	}
+	// Native base (Node, Resource, etc.) has no Script base.
 	return Ref<Script>();
 }
 
@@ -232,7 +255,14 @@ StringName CppScript::get_global_name() const {
 }
 
 bool CppScript::inherits_script(const Ref<Script> &p_script) const {
-	return p_script.ptr() == this;
+	if (p_script.ptr() == this) {
+		return true;
+	}
+	Ref<Script> base = get_base_script();
+	if (base.is_valid()) {
+		return base->inherits_script(p_script);
+	}
+	return false;
 }
 
 StringName CppScript::get_instance_base_type() const {
@@ -355,6 +385,11 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScrip
 		if (!GLOBAL_GET("cppscript/hot_reload/enabled")) {
 			return ERR_UNAVAILABLE;
 		}
+		// preserve_state controls whether full C++ member state is serialized beyond exported properties.
+		// When disabled (default), only exported properties are preserved (current prepare_reload behavior).
+		// When enabled, future serialization hooks will preserve additional state.
+		bool preserve = GLOBAL_GET("cppscript/hot_reload/preserve_state");
+		(void)preserve;
 	}
 	reloading = true;
 

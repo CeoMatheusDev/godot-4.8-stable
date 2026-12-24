@@ -36,6 +36,23 @@
 void PhysXProjectSettings::register_settings() {
 	GLOBAL_DEF("physics/physx_3d/dispatcher_threads", 0);
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::INT, "physics/physx_3d/dispatcher_threads", PROPERTY_HINT_RANGE, "-1,256,1,or_greater"));
+	GLOBAL_DEF("physics/physx_3d/solver_position_iterations", 8);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::INT, "physics/physx_3d/solver_position_iterations", PROPERTY_HINT_RANGE, "1,32,1,or_greater"));
+	GLOBAL_DEF("physics/physx_3d/solver_velocity_iterations", 1);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::INT, "physics/physx_3d/solver_velocity_iterations", PROPERTY_HINT_RANGE, "1,32,1,or_greater"));
+	GLOBAL_DEF("physics/physx_3d/contact_bias", 0.0);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/contact_bias", PROPERTY_HINT_RANGE, "0,1,0.01,or_greater"));
+	GLOBAL_DEF("physics/physx_3d/contact_recycle_radius", 0.0);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/contact_recycle_radius", PROPERTY_HINT_RANGE, "0,1,0.01,or_greater"));
+	GLOBAL_DEF("physics/physx_3d/sleep_angular_threshold", 0.0);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_angular_threshold", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
+	GLOBAL_DEF("physics/physx_3d/sleep_time_before_sleep", 0.5);
+	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_time_before_sleep", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
+	GLOBAL_DEF("physics/physx_3d/enable_soft_body_self_collision", false);
+	GLOBAL_DEF("physics/physx_3d/enable_vehicles", false);
+	GLOBAL_DEF("physics/physx_3d/enable_articulations", false);
+	GLOBAL_DEF("physics/physx_3d/enable_gpu_dynamics", false);
+	GLOBAL_DEF("physics/physx_3d/enable_character_controllers", false);
 
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp_static(&PhysXProjectSettings::read_settings));
 	read_settings();
@@ -43,4 +60,15 @@ void PhysXProjectSettings::register_settings() {
 
 void PhysXProjectSettings::read_settings() {
 	dispatcher_threads = GLOBAL_GET("physics/physx_3d/dispatcher_threads");
+	solver_position_iterations = GLOBAL_GET("physics/physx_3d/solver_position_iterations");
+	solver_velocity_iterations = GLOBAL_GET("physics/physx_3d/solver_velocity_iterations");
+	contact_bias = GLOBAL_GET("physics/physx_3d/contact_bias");
+	contact_recycle_radius = GLOBAL_GET("physics/physx_3d/contact_recycle_radius");
+	sleep_angular_threshold = GLOBAL_GET("physics/physx_3d/sleep_angular_threshold");
+	sleep_time_before_sleep = GLOBAL_GET("physics/physx_3d/sleep_time_before_sleep");
+	enable_soft_body_self_collision = GLOBAL_GET("physics/physx_3d/enable_soft_body_self_collision");
+	enable_vehicles = GLOBAL_GET("physics/physx_3d/enable_vehicles");
+	enable_articulations = GLOBAL_GET("physics/physx_3d/enable_articulations");
+	enable_gpu_dynamics = GLOBAL_GET("physics/physx_3d/enable_gpu_dynamics");
+	enable_character_controllers = GLOBAL_GET("physics/physx_3d/enable_character_controllers");
 }

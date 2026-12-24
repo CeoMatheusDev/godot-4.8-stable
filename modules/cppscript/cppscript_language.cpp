@@ -330,7 +330,7 @@ bool CppScriptLanguage::supports_documentation() const {
 }
 
 bool CppScriptLanguage::can_inherit_from_file() const {
-	return false;
+	return true;
 }
 
 String CppScriptLanguage::make_function(const String &p_class, const String &p_name, const PackedStringArray &p_args) const {
