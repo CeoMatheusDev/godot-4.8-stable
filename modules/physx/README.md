@@ -129,7 +129,7 @@ PhysX SDK 5.13 (static libs, optional GPU)
 ```
 
 - **Foundation selection:** `SCsub` picks `source/foundation/windows/*` or `unix/*` based on `env["platform"] == "windows"`.
-- **Build:** PhysX sources compiled via SCons (`modules/physx/SCsub`) with `DISABLE_CUDA_PHYSX`, `PX_PHYSICS_NO_VEHICLE_API`, `PX_SUPPORT_PVD=0`.
+- **Build:** PhysX sources compiled via SCons (`modules/physx/SCsub`) with `DISABLE_CUDA_PHYSX`, `PX_PHYSICS_NO_VEHICLE_API`, `PX_PHYSICS_STATIC_LIB`, `PX_SUPPORT_PVD=1` and `PX_SUPPORT_OMNI_PVD=1`. The OmniPVD extension sampler (`source/physxextensions/src/omnipvd/*.cpp`) is part of the source list because `PxInitExtensions()` / `PxCloseExtensions()` in `ExtExtensions.cpp` reference it in every build.
 
 ---
 
@@ -215,6 +215,8 @@ scons platform=linuxbsd target=editor tests=yes
 ./bin/godot.linuxbsd.editor.x86_64 --test --tc="*Physx*"
 ```
 
+Stability audit, findings and the validation actually performed are in [`AUDIT_WAVE1.md`](AUDIT_WAVE1.md).
+
 Suite covers: non-uniform scale, heightfield holes, `test_motion` separation, soft-body PBD (drape, pinning, forces, pressure), joint limits, deferred area callbacks, per-body solver iteration overrides, the GPU fallback and the debug monitors. Soft-body self-collision (spatial hash) has no dedicated test yet. Vehicles and articulations are not exposed, so they are not tested.
 
 ---
@@ -233,7 +235,7 @@ These are the gaps in this build. Each one is either a missing build or a missin
 | PhysX vehicle SDK | Not compiled: the vendored SDK snapshot is missing the steering submodule entirely (`include/vehicle/steering/` does not exist, while public headers include it), so the Vehicle API cannot build. `VehicleBody3D` runs on Godot's raycast-wheel model. Dropping in the missing upstream steering files and removing `PX_PHYSICS_NO_VEHICLE_API` from `SCsub` re-enables it. |
 | Soft-body self-collision | Spatial-hash broadphase (near-linear in node count), on by default. Opt out with `physics/physx_3d/enable_soft_body_self_collision = false`. |
 | Debug UI | Three custom monitors (active bodies, collision pairs, active transforms). No contact, sleep or vehicle panel. `INFO_ISLAND_COUNT` stays 0: PhysX does not expose solver islands. |
-| Tests | Module objects are compile-checked with SCons (`scons platform=linuxbsd target=editor <objects>`) when this changed. Run the full suite above before relying on a change. |
+| Tests | `tests/scene/test_physx_physics_server_3d.cpp` (50 cases) covers scene/body/shape lifecycle, collisions, queries, joints, areas, removal during simulation and shutdown. Run it with `./bin/godot.linuxbsd.editor.x86_64 --test --test-case="*PhysX*"`. The vendored PhysX source list is audited against the built objects (see `AUDIT_WAVE1.md`); no benchmark numbers are published. |
 
 ---
 

@@ -422,6 +422,10 @@ thirdparty_sources += [
     "source/physxextensions/src/ExtTetrahedronMeshExt.cpp",
     "source/physxextensions/src/ExtTriangleMeshExt.cpp",
     "source/physxextensions/src/serialization/Binary/SnBinaryDeserialization.cpp",
+    # OmniPVD extension sampler. ExtExtensions.cpp (PxInitExtensions / PxCloseExtensions) calls
+    # into these, so they must be linked in every build, not only GPU ones.
+    "source/physxextensions/src/omnipvd/ExtOmniPvdRegistrationData.cpp",
+    "source/physxextensions/src/omnipvd/OmniPvdPxExtensionsSampler.cpp",
     "source/physxextensions/src/serialization/Binary/SnBinarySerialization.cpp",
     "source/physxextensions/src/serialization/Binary/SnSerializationContext.cpp",
     "source/physxextensions/src/serialization/SnSerialUtils.cpp",

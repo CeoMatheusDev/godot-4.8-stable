@@ -524,6 +524,11 @@ void PhysXSoftBody3D::add_shape_contacts(uint32_t p_body, const physx::PxGeometr
 void PhysXSoftBody3D::find_contacts(PhysXPhysicsServer3D *p_server, real_t p_step) {
 	contacts.clear();
 	contact_bodies.clear();
+	// Overlap queries need a live scene; a soft body that is not in an initialized space simply
+	// has no static or dynamic geometry to collide with.
+	if (p_server == nullptr || space == nullptr || space->scene == nullptr) {
+		return;
+	}
 
 	physx::PxBounds3 motion_bounds = physx::PxBounds3::empty();
 	real_t node_motion = 0.0;

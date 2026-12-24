@@ -249,6 +249,8 @@ bash modules/cppscript/tests/export.sh
 
 Tests cover properties, methods, signals, failed-reload recovery, threading, header deps, and double `compile_async()` guard.
 
+Stability audit, findings and the validation actually performed are in [`AUDIT_WAVE1.md`](AUDIT_WAVE1.md).
+
 ---
 
 ## Troubleshooting

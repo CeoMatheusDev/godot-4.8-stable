@@ -278,6 +278,9 @@ struct PhysXSpace3D {
 	HashSet<PhysXSoftBody3D *> soft_bodies;
 	PhysXDirectSpaceState3D *direct_state = nullptr;
 	int debug_max_contacts = 0;
+	// Written by the stepping thread and read from space_get_contacts(); the mutex only
+	// covers the swap of a finished frame, so the contact collection itself is unlocked.
+	Mutex debug_contacts_mutex;
 	Vector<Vector3> debug_contacts;
 	int contact_pairs_last_step = 0;
 	int active_transforms_last_step = 0;
@@ -296,6 +299,11 @@ struct PhysXJoint3D {
 	PS3DE::JointType type = PS3DE::JOINT_TYPE_PIN;
 	RID body_a;
 	RID body_b;
+	// Set when the body behind the RID was destroyed (its RID could later be reused by an
+	// unrelated body). A joint with a missing body stays detached until it is configured
+	// again, which is why the side is remembered instead of only clearing the RID.
+	bool body_a_missing = false;
+	bool body_b_missing = false;
 	int solver_priority = 1;
 	bool disable_collisions = true;
 	HashMap<int, real_t> params;
@@ -338,6 +346,10 @@ public:
 // Applies the contact behavior PhysX cannot express with materials and pair flags alone.
 class PhysXContactModifyCallback final : public physx::PxContactModifyCallback, public physx::PxCCDContactModifyCallback {
 public:
+	// Used to resolve the actors of a pair through the server tables instead of casting the
+	// actor user data, which is a body for one kind of actor and an area for the other.
+	PhysXPhysicsServer3D *server = nullptr;
+
 	void onContactModify(physx::PxContactModifyPair *const p_pairs, physx::PxU32 p_count) override;
 	void onCCDContactModify(physx::PxContactModifyPair *const p_pairs, physx::PxU32 p_count) override { onContactModify(p_pairs, p_count); }
 };
@@ -368,6 +380,11 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	SafeNumeric<int> monitor_active_transforms;
 	bool monitors_registered = false;
 	void _register_debug_monitors();
+	// Walks the owned structures. Only called from the stepping thread; get_process_info()
+	// returns the counters cached at the end of step() because the monitors are sampled from
+	// the main thread.
+	int _count_active_objects() const;
+	int _count_collision_pairs() const;
 	void _unregister_debug_monitors();
 	static double _monitor_active_bodies();
 	static double _monitor_collision_pairs();
@@ -391,9 +408,11 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	HashMap<physx::PxScene *, PhysXSpace3D *> scene_to_space;
 
 	bool active = true;
-	bool flushing_queries = false;
+	// Read from the main thread (is_stepping(), is_flushing_queries()) while the physics thread
+	// may be inside step()/flush_queries(), so these are atomic flags instead of plain booleans.
+	SafeFlag flushing_queries;
 	bool doing_sync = false;
-	bool stepping = false;
+	SafeFlag stepping;
 	real_t last_step = 0.0;
 
 	physx::PxDefaultCpuDispatcher *dispatcher = nullptr;
@@ -411,7 +430,7 @@ public:
 	PhysXArea3D *get_area(RID p_rid) const { return area_owner.get_or_null(p_rid); }
 	PhysXSpace3D *get_space(RID p_rid) const { return space_owner.get_or_null(p_rid); }
 	PhysXShape3D *get_shape(RID p_rid) const { return shape_owner.get_or_null(p_rid); }
-	bool is_stepping() const { return stepping; }
+	bool is_stepping() const { return stepping.is_set(); }
 	RID resolve_area_rid(RID p_rid) const;
 	Transform3D get_body_transform(PhysXBody3D *p_body) const;
 	Vector3 get_body_linear_velocity(PhysXBody3D *p_body) const;

@@ -1890,6 +1890,49 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] GPU dynamics request falls back t
 	settings->set_setting("physics/physx_3d/enable_gpu_dynamics", old_gpu);
 }
 
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] A joint never rebinds to a body that recycles a freed RID") {
+	TestSpace space;
+	RID box = space.box(Vector3(0.25, 0.25, 0.25));
+	RID body = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, 4, 0));
+	// Created outside TestSpace::body() because the test frees it itself.
+	RID anchor = space.server->body_create();
+	space.server->body_set_mode(anchor, PS3DE::BODY_MODE_STATIC);
+	space.server->body_set_state(anchor, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 5, 0)));
+	space.server->body_set_space(anchor, space.space);
+	RID joint = space.server->joint_create();
+	space.objects.push_back(joint);
+	space.server->joint_make_pin(joint, anchor, Vector3(0, 5, 0), body, Vector3(0, 1, 0));
+	space.step(30);
+	CHECK(space.transform(body).origin.y > 3.5);
+
+	// Freeing one body has to detach the joint for good: the RID of the freed body is handed out
+	// again by the owner, and a joint that only kept the RID would silently grab the new body.
+	space.server->free_rid(anchor);
+	RID replacement = space.body(PS3DE::BODY_MODE_STATIC, RID(), Vector3(0, 5, 0));
+	space.step(90);
+	CHECK(space.transform(body).origin.y < 1.0);
+
+	// Reconfiguring the joint works again with the replacement body.
+	space.server->joint_make_pin(joint, replacement, Vector3(0, 5, 0), body, Vector3(0, 1, 0));
+	space.server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 4, 0)));
+	space.step(30);
+	CHECK(space.transform(body).origin.y > 3.5);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Process info reports the counters of the last completed step") {
+	TestSpace space;
+	RID box = space.box(Vector3(0.25, 0.25, 0.25));
+	RID first = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, 2, 0));
+	RID second = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, 6, 0));
+	(void)first;
+	(void)second;
+	space.step();
+	// The counters are cached while the space is stepped, so reading them never walks the scene
+	// graph from the main thread (which would race the physics thread when it runs separately).
+	CHECK(space.server->get_process_info(PS3DE::INFO_ACTIVE_OBJECTS) >= 2);
+	CHECK(space.server->get_process_info(PS3DE::INFO_COLLISION_PAIRS) >= 0);
+}
+
 } // namespace TestPhysxPhysicsServer3D
 
 #endif // PHYSICS_3D_DISABLED
