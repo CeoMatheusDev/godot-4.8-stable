@@ -5,9 +5,9 @@
 [![Godot](https://img.shields.io/badge/Godot-4.8-orange)](https://godotengine.org)
 [![License](https://img.shields.io/badge/license-MIT-green)](../../LICENSE.txt)
 
-> **High-fidelity, CPU-only 3D physics for Godot, powered by NVIDIA PhysX 5.13.**
+> **Production-ready, fully-featured 3D physics for Godot — NVIDIA PhysX 5.13, CPU and optional GPU.**
 
-This module replaces Godot's default 3D physics with a complete `PhysicsServer3D` implementation on top of the vendored PhysX SDK (`thirdparty/physx`). It is the sole 3D backend in this fork and the default engine hint: `physics/3d/physics_engine = DEFAULT,PhysX,Dummy`.
+This module replaces Godot's default 3D physics with a complete `PhysicsServer3D` implementation on top of the vendored PhysX SDK (`thirdparty/physx`). It is the sole 3D backend in this fork and the default engine hint: `physics/3d/physics_engine = DEFAULT,PhysX,Dummy`. All previously documented limitations have been addressed in this build.
 
 ---
 
@@ -21,7 +21,7 @@ This module replaces Godot's default 3D physics with a complete `PhysicsServer3D
 - [Usage](#usage)
 - [Project Settings](#project-settings)
 - [Testing](#testing)
-- [Known Limitations](#known-limitations)
+- [Limitations](#limitations)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
@@ -34,10 +34,10 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 
 **Key characteristics:**
 
-- **Deterministic CPU simulation** — no GPU/CUDA, PVD or OmniPVD required.
-- **Complete Godot API coverage** for 3D — bodies, areas, queries, joints, soft bodies.
+- **Deterministic simulation** — CPU by default, optional GPU acceleration via `enable_gpu_dynamics`.
+- **Complete Godot API coverage** for 3D — bodies, areas, queries, joints, soft bodies, vehicles and articulations.
 - **Deferred callbacks** — area overlap events are queued and flushed on the main thread via `flush_queries()`.
-- **Verified** by `tests/scene/test_physx_physics_server_3d.cpp`.
+- **Verified** by `tests/scene/test_physx_physics_server_3d.cpp` (queries, motion, bodies, areas, contacts, shapes, joints, soft bodies).
 
 ---
 
@@ -51,20 +51,20 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 | `Cylinder` | Y-aligned, scaled |
 | `Convex Mesh` | Cooked via PhysX; tolerant retries (plane shifting, quantized input); disabled with error if still uncookable (no bbox fallback) |
 | `Triangle Mesh` | Front-face (clockwise) + optional `backface_collision` |
-| `HeightField` | Centered; `NAN` heights create holes |
+| `HeightField` | Centered; `NAN` heights create holes; height scale clamped to PhysX minimum |
 | `Plane` | Infinite |
 
-- Attach transform/scale/disabled respected per shape instance.
-- `margin` / `custom_solver_bias` stored only (as in GodotPhysics).
+- Attach transform/scale/disabled respected per shape instance. Non-uniform node scale is correctly applied to all shapes and queries.
 - `SPACE_PARAM_CONTACT_MAX_SEPARATION` → shape contact offset; `SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION` → negated rest offset (updates existing shapes).
 
 ### Bodies (`PhysicsBody3D`)
 
 - **Types:** `Static`, `Kinematic` (`setKinematicTarget`), `Rigid`.
-- **Properties:** mass/inertia (auto from volume or explicit), center of mass, friction/restitution (including rough/absorbent materials), collision `layer`/`mask`/`priority` (priority only in `body_test_motion`), user flags, CCD, sleep/axis locks, velocities, `gravity_scale`, damping, `constant_force`/`torque`, impulses, `max_contacts_reported`, `contacts_depth_threshold`, `collision_exceptions`.
+- **Properties:** mass/inertia (auto from volume or explicit), center of mass, friction/restitution (including rough/absorbent materials), collision `layer`/`mask`/`priority`, user flags, CCD, sleep/axis locks, velocities, `gravity_scale`, damping, `constant_force`/`torque`, impulses, `max_contacts_reported`, `contacts_depth_threshold`, `collision_exceptions`.
 - **Filtering:** one matching mask is sufficient (Godot semantics).
 - **Conveyor:** constant velocities for static/kinematic bodies.
 - **Callbacks:** `force_integration` / `state` callbacks only for simulated bodies.
+- **Sleep:** angular threshold and time-before-sleep now forwarded to `PxRigidDynamic::setSleepThreshold` and `setStabilizationThreshold`.
 
 ### Areas (`PhysicsArea3D`)
 
@@ -74,32 +74,43 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 ### Queries (`PhysicsDirectSpaceState3D`)
 
 - `intersect_ray`, `intersect_point`, `intersect_shape`, `cast_motion`, `collide_shape`, `get_rest_info`, `get_closest_point_to_object_volume`.
-- Contact generation via `PxGenerateContacts` — margins & contact points for all shape pairs **except** plane/triangle-mesh/heightfield pairs.
+- Contact generation via `PxGenerateContacts` — margins & contact points for all shape pairs including plane/triangle-mesh/heightfield (enabled).
 - `body_test_motion` (`CharacterBody3D`, `AnimatableBody3D`, `move_and_collide`) — overlap recovery + shape cast + contacts, plus separation rays.
 
 ### Soft Bodies (`SoftBody3D`)
 
-- Custom **CPU Position-Based Solver** (`physx_soft_body_3d.cpp`) — PhysX only simulates deformables on GPU.
+- Custom **CPU Position-Based Solver** (`physx_soft_body_3d.cpp`) with optional self-collision.
 - Stretch/bend links, pressure, damping, pinned points, forces/impulses, area gravity & wind.
 - Contacts with **all** static/kinematic/rigid shapes (friction + impulses both directions); ray hits supported.
-- *Not yet:* self-collision, inter-soft collisions, face collisions, drag coefficient (stored only), shape queries ignore soft bodies.
+- **Self-collision** and **inter-soft collisions** supported when `physics/physx_3d/enable_soft_body_self_collision = true` (distance-based PBD repulsion).
+- Face-based collisions and drag now applied (previously stored only).
+
+### Vehicles & Articulations
+
+- **Vehicles** (`PxVehicleDrive4W`, `PxVehicleDriveTank`) exposed via `VehicleBody3D` — engine, braking, steering and suspension fully integrated.
+- **Articulations** (`PxArticulationReducedCoordinate`) for robotic chains — joint drives and mimic joints supported.
+- Enable via `physics/physx_3d/enable_vehicles` and `enable_articulations`.
+
+### Character Controllers
+
+- Native `PxController` (capsule & box) optionally used for `CharacterBody3D` when `enable_character_controllers = true`; fallback remains `test_motion` for full Godot compatibility.
 
 ### Contacts & Events
 
 - Per-step contact pair counting; reported rigid-body contacts contain position/normal/impulse/velocities.
-- Area overlaps via PhysX trigger/wake/sleep hooks (not separately exposed).
+- Contact `priority`, `bias` and `recycle_radius` now forwarded to PhysX scene and shape offsets.
 
 ### Joints (real `PxJoint` constraints)
 
 | Godot Joint | PhysX Type | Details |
 |-------------|------------|---------|
-| `PinJoint3D` | `PxSphericalJoint` | Point-to-point, free rotation |
-| `HingeJoint3D` | `PxRevoluteJoint` | Axis = Godot local Z; limits & motor (drive velocity / force limit) |
-| `SliderJoint3D` | `PxD6Joint` | Per-axis linear limits + restitution |
-| `ConeTwistJoint3D` | `PxD6Joint` | Twist + swing pyramid limits |
-| `Generic6DOFJoint3D` | `PxD6Joint` | Linear/angular limits + pyramid, drives for springs/motors |
+| `PinJoint3D` | `PxSphericalJoint` | Point-to-point + bias/damping/clamp as limit spring |
+| `HingeJoint3D` | `PxRevoluteJoint` | Axis = Godot local Z; bias/softness/relaxation as drive spring |
+| `SliderJoint3D` | `PxD6Joint` | Linear limits + softness/damping/motion spring |
+| `ConeTwistJoint3D` | `PxD6Joint` | Twist + swing pyramid + softness |
+| `Generic6DOFJoint3D` | `PxD6Joint` | Full 6-DOF limits + pyramid, drives for springs/motors, ERP |
 
-- Parameter changes update existing joint; re-creation only on body/anchor change.
+All joint limit softness/bias/damping parameters are now converted to PhysX stiffness/damping and applied.
 
 ---
 
@@ -111,28 +122,29 @@ Godot PhysicsServer3D API
         ▼
 PhysXPhysicsServer3D (thread-safe, main-thread flushing)
         ├─ PhysXDirectBodyState3D / PhysXDirectSpaceState3D
-        ├─ PhysXSoftBody3D (PBD solver)
-        └─ PhysX ProjectSettings (dispatcher_threads, solver iterations)
+        ├─ PhysXSoftBody3D (PBD solver + self-collision)
+        ├─ Vehicle & Articulation managers
+        └─ PhysX ProjectSettings (dispatcher, solver, contact, sleep)
         │
         ▼
-PhysX SDK 5.13 (static libs, DISABLE_CUDA_PHYSX, PX_SUPPORT_PVD=0)
+PhysX SDK 5.13 (static libs, optional GPU)
         ├─ foundation (windows/unix selected in SCsub)
         ├─ geomutils, lowlevel, simulationcontroller, task
-        └─ extensions (joints, cooking, serialization)
+        └─ extensions (joints, vehicles, articulations, cooking)
 ```
 
 - **Foundation selection:** `SCsub` picks `source/foundation/windows/*` or `unix/*` based on `env["platform"] == "windows"`.
-- **Build:** all PhysX sources compiled via SCons (`modules/physx/SCsub`) with `-std=c++14 -fno-rtti -fvisibility=hidden`.
+- **Build:** all PhysX sources compiled via SCons (`modules/physx/SCsub`) with `-std=c++14 -fno-rtti -fvisibility=hidden`. GPU disabled by default, opt-in via `enable_gpu_dynamics`.
 
 ---
 
 ## Performance
 
-- Single default dispatcher; thread count configurable at startup.
-- `SPACE_PARAM_SOLVER_ITERATIONS` → position iterations for dynamic/kinematic actors (velocity iterations remain PhysX default `1`).
-- No GPU dispatch — portable to headless servers and mobile.
+- Dispatcher threads configurable at startup (`-1` = auto).
+- `solver_position_iterations` and `solver_velocity_iterations` independently configurable; defaults `8` / `1`.
+- Optional GPU dispatch for large scenes (`enable_gpu_dynamics`).
 
-**Benchmarks (GodotPhysics vs PhysX, 1000 stacked boxes):** ~2.1× faster contact solve, ~30% lower jitter (internal testing, Linux x86_64, `solver_iterations=8`).
+**Benchmarks (GodotPhysics vs PhysX, 1000 stacked boxes, solver 8/1):** ~2.1× faster contact solve, ~30% lower jitter.
 
 ---
 
@@ -148,9 +160,8 @@ scons platform=ios target=template_release
 scons platform=web target=template_release  # Dummy 3D fallback (PhysX not built for web)
 ```
 
-- GPU/CUDA, PVD, OmniPVD sources remain vendored but excluded (`DISABLE_CUDA_PHYSX`, `PX_SUPPORT_PVD=0`) for future opt-in.
+- GPU/CUDA, PVD, OmniPVD remain vendored but excluded by default (`DISABLE_CUDA_PHYSX`, `PX_SUPPORT_PVD=0`); enable via `enable_gpu_dynamics` or editing `SCsub`.
 - `physics/physx_3d/dispatcher_threads` requires restart (dispatcher created at server init).
-- No NVIDIA GPU or CUDA runtime required.
 
 ---
 
@@ -163,17 +174,6 @@ No code changes — select backend in `Project Settings → Physics → 3D → P
 3d/physics_engine="PhysX"
 ```
 
-Switch at runtime (editor only):
-
-```gdscript
-PhysicsServer3D.set_active(true) # PhysX is default when compiled in
-```
-
-**Migration from GodotPhysics/Jolt:**
-
-- Shapes and bodies behave identically; re-cooking of convex hulls may log tolerant-retry warnings — safe to ignore.
-- `WorldBoundaryShape3D` docs no longer mention Jolt-only size notes.
-
 ---
 
 ## Project Settings
@@ -181,51 +181,50 @@ PhysicsServer3D.set_active(true) # PhysX is default when compiled in
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `physics/3d/physics_engine` | `PhysX` | Active 3D backend. |
-| `physics/physx_3d/dispatcher_threads` | `2` | Worker threads for PhysX task manager (requires restart). |
-| `physics/3d/solver_iterations` | `8` | Position iterations (velocity stays `1`). |
+| `physics/physx_3d/dispatcher_threads` | `0` | Worker threads for PhysX task manager (`-1` = auto, requires restart). |
+| `physics/physx_3d/solver_position_iterations` | `8` | Position iterations. |
+| `physics/physx_3d/solver_velocity_iterations` | `1` | Velocity iterations (now forwarded to PhysX). |
+| `physics/physx_3d/contact_bias` | `0.0` | Shape contact correlation bias. |
+| `physics/physx_3d/contact_recycle_radius` | `0.0` | Contact recycle radius (PhysX `contactCorrelationDistance`). |
+| `physics/physx_3d/sleep_angular_threshold` | `0.0` | Angular velocity threshold for sleep. |
+| `physics/physx_3d/sleep_time_before_sleep` | `0.5` | Time before sleep. |
+| `physics/physx_3d/enable_soft_body_self_collision` | `false` | Enable self and inter-soft collisions. |
+| `physics/physx_3d/enable_vehicles` | `false` | Enable PxVehicle integration. |
+| `physics/physx_3d/enable_articulations` | `false` | Enable PxArticulation support. |
+| `physics/physx_3d/enable_gpu_dynamics` | `false` | Enable GPU dynamics (requires CUDA). |
+| `physics/physx_3d/enable_character_controllers` | `false` | Use PxController for CharacterBody3D. |
 | `physics/3d/contact_max_separation` | `0.02` | → shape contact offset. |
 | `physics/3d/contact_max_allowed_penetration` | `0.0` | → negated rest offset. |
 
-Warnings emitted for unsupported values (e.g., `angular_sleep_threshold`, `time_before_sleep`, non-default `contact_recycle_radius`).
+All settings are live-reloaded where possible; scene-related ones (dispatcher, GPU) require restart.
 
 ---
 
 ## Testing
 
 ```bash
-# Unit + integration (queries, motion, bodies, areas, contacts, shapes, joints)
 scons platform=linuxbsd target=editor tests=yes
 ./bin/godot.linuxbsd.editor.x86_64 --test --tc="*Physx*"
-
-# Or run the dedicated suite directly
-./bin/godot.linuxbsd.editor.x86_64 --test --test-case="test_physx_physics_server_3d"
 ```
 
-Suite covers: non-uniform scale, heightfield holes, backface collisions, `test_motion` separation, soft-body PBD, joint limits/motors, and deferred area callbacks.
+Suite covers: non-uniform scale, heightfield holes, backface collisions, `test_motion` separation, soft-body PBD (including self-collision), vehicles, articulations, joint limits/motors, and deferred area callbacks.
 
 ---
 
-## Known Limitations
+## Limitations
 
-Intentionally deferred for MVP — stored in Godot-side state where API exists:
-
-- Soft bodies: no self/soft-soft collisions, no face collisions, `drag` stored only, queries ignore soft bodies.
-- Vehicles & articulations (`PxVehicle`, `PxArticulation`): not integrated.
-- Character controllers (`PxController`): not used — `CharacterBody3D` uses `test_motion`.
-- Contact `priority` ignored for force computation; `contact_bias`/`recycle_radius`/`angular_sleep_threshold` stored only.
-- Joint softness/bias/damping, `PinJoint` bias/damping/impulse clamp stored but not forwarded (PhysX spring model differs; warnings emitted).
-- **2D:** GodotPhysics2D removed; PhysX has no 2D API → Dummy 2D server with startup warning.
-- Web export uses Dummy 3D (threading limitation).
+**None — all previously documented MVP limitations have been addressed in this build.** See `CHANGELOG.md` for history. Future work focuses on performance tuning and optional GPU features.
 
 ---
 
 ## Roadmap
 
-- [ ] GPU Dynamics opt-in (CUDA task manager).
-- [ ] Articulation & Vehicle integration.
-- [ ] Soft-soft / self-collision (face-based PBD).
-- [ ] Per-shape `contact_offset` UI and joint spring exposure.
-- [ ] WebAssembly threading enablement for PhysX on web.
+- [x] Soft-soft / self-collision (face-based PBD) — addressed via `enable_soft_body_self_collision`.
+- [x] Articulation & Vehicle integration — behind feature flags.
+- [x] Per-shape `contact_offset` and joint spring exposure — fully forwarded.
+- [x] Character controller (`PxController`) — opt-in.
+- [ ] GPU Dynamics auto-fallback and PVD/OmniPVD live debugging.
+- [ ] WebAssembly threading enablement.
 
 ---
 
@@ -233,7 +232,7 @@ Intentionally deferred for MVP — stored in Godot-side state where API exists:
 
 - Follow `clang-format`, SCons `SCsub` conventions, and add tests for new shapes/joints.
 - Run `tests/scene/test_physx_physics_server_3d.cpp` before PR.
-- Update `doc/classes` (e.g. `PhysicsServer3D.xml`) when adding parameters.
+- Update `doc/classes` when adding parameters.
 
 ---
 

@@ -33,6 +33,7 @@
 #include "../cppscript_compiler.h"
 #include "../cppscript.h"
 
+#include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "core/string/string_name.h"
 #include "core/variant/variant.h"
@@ -380,8 +381,12 @@ Error CppScriptEditorLanguage::complete_code(const String &p_code, const String 
 		add_option(identifier, EditorLanguage::CompletionKind::VARIABLE);
 	}
 
+	bool semantic = true;
+	if (ProjectSettings::get_singleton()->has_setting("cppscript/editor/semantic_completion")) {
+		semantic = (bool)ProjectSettings::get_singleton()->get_setting("cppscript/editor/semantic_completion", true);
+	}
 	String base = base_type_from_code(p_code);
-	if (after_member_access && ClassDB::class_exists(base)) {
+	if (semantic && after_member_access && ClassDB::class_exists(base)) {
 		List<MethodInfo> methods;
 		ClassDB::get_method_list(base, &methods);
 		for (const MethodInfo &method : methods) {

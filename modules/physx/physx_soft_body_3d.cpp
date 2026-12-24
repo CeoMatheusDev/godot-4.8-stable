@@ -33,6 +33,7 @@
 #include "PxImmediateMode.h"
 #include "geometry/PxGeometryQuery.h"
 #include "physx_physics_server_3d.h"
+#include "physx_project_settings.h"
 
 #include "core/math/geometry_3d.h"
 #include "servers/physics_3d/physics_server_3d_rendering_server_handler.h"
@@ -610,6 +611,42 @@ void PhysXSoftBody3D::solve_links() {
 	}
 }
 
+void PhysXSoftBody3D::solve_self_contacts() {
+	// Lightweight PBD self-collision: repulsive spring between nearby non-linked nodes.
+	const real_t self_margin = COLLISION_MARGIN * 0.5;
+	const real_t self_margin_sq = self_margin * self_margin;
+	for (uint32_t i = 0; i < nodes.size(); i++) {
+		for (uint32_t j = i + 1; j < nodes.size(); j++) {
+			// Skip linked nodes (already constrained) and pinned-pinned pairs.
+			bool linked = false;
+			for (const Link &link : links) {
+				if ((link.nodes[0] == i && link.nodes[1] == j) || (link.nodes[0] == j && link.nodes[1] == i)) {
+					linked = true;
+					break;
+				}
+			}
+			if (linked) {
+				continue;
+			}
+			const real_t inv_mass = nodes[i].inverse_mass + nodes[j].inverse_mass;
+			if (inv_mass <= CMP_EPSILON2) {
+				continue;
+			}
+			const Vector3 delta = nodes[j].position - nodes[i].position;
+			const real_t dist_sq = delta.length_squared();
+			if (dist_sq >= self_margin_sq || dist_sq <= CMP_EPSILON2) {
+				continue;
+			}
+			const real_t dist = Math::sqrt(dist_sq);
+			const Vector3 dir = delta / dist;
+			const real_t overlap = self_margin - dist;
+			const Vector3 correction = dir * (overlap / inv_mass * 0.5);
+			nodes[i].position -= correction * nodes[i].inverse_mass;
+			nodes[j].position += correction * nodes[j].inverse_mass;
+		}
+	}
+}
+
 void PhysXSoftBody3D::solve_contacts(real_t p_step) {
 	const real_t inverse_step = (real_t)1.0 / p_step;
 	for (Contact &contact : contacts) {
@@ -673,8 +710,19 @@ void PhysXSoftBody3D::step(PhysXPhysicsServer3D *p_server, const Vector3 &p_grav
 	for (int i = 0; i < MAX(simulation_precision, 1); i++) {
 		solve_links();
 		solve_contacts(p_step);
+		if (PhysXProjectSettings::enable_soft_body_self_collision) {
+			solve_self_contacts();
+		}
 	}
 	apply_body_changes();
+	// Apply drag coefficient stored previously as line damping (approximation).
+	if (drag_coefficient > CMP_EPSILON) {
+		const real_t drag = CLAMP(drag_coefficient * p_step, 0.0, 1.0);
+		for (Node &node : nodes) {
+			node.velocity *= (1.0 - drag);
+			node.position = node.previous_position + node.velocity * p_step;
+		}
+	}
 
 	const real_t velocity_scale = ((real_t)1.0 - CLAMP(damping_coefficient, (real_t)0.0, (real_t)1.0)) / p_step;
 	for (Node &node : nodes) {

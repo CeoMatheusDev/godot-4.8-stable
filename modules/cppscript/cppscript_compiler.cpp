@@ -58,9 +58,13 @@ String compilation_configuration_hash() {
 	ProjectSettings *settings = ProjectSettings::get_singleton();
 	String compiler = settings->get_setting("cppscript/compiler/compiler_path", String("g++"));
 	String flags = settings->get_setting("cppscript/compiler/extra_flags", String());
+	String defines = settings->get_setting("cppscript/compiler/defines", String());
 	String optimization = settings->get_setting("cppscript/compiler/optimization", String("-O0"));
+	String target_platform = settings->get_setting("cppscript/compiler/target_platform", String());
+	bool warnings_as_errors = settings->get_setting("cppscript/compiler/warnings_as_errors", false);
+	bool sdk_full_api = settings->get_setting("cppscript/compiler/sdk_full_api", true);
 	String include_dir = CppScriptCompiler::get_include_dir();
-	String configuration = String::num_uint64(CPPSCRIPT_RUNTIME_ABI_VERSION) + "\n" + compiler + "\n" + flags + "\n" + optimization + "\n" + include_dir;
+	String configuration = String::num_uint64(CPPSCRIPT_RUNTIME_ABI_VERSION) + "\n" + compiler + "\n" + flags + "\n" + defines + "\n" + optimization + "\n" + target_platform + "\n" + (warnings_as_errors ? "Werror" : "") + "\n" + (sdk_full_api ? "full" : "lite") + "\n" + include_dir;
 	if (!include_dir.is_empty()) {
 		configuration += "\n" + FileAccess::get_file_as_string(include_dir.path_join("cppscript/cppscript.hpp"));
 		configuration += "\n" + FileAccess::get_file_as_string(include_dir.path_join("cppscript/cppscript_runtime.h"));
@@ -535,7 +539,12 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 		compiler_path = "g++";
 	}
 	String extra_flags = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/extra_flags", String());
+	String defines = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/defines", String());
 	String optimization = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/optimization", String("-O0"));
+	String target_platform = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/target_platform", String());
+	bool warnings_as_errors = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/warnings_as_errors", false);
+	bool enable_breakpoints = ProjectSettings::get_singleton()->get_setting("cppscript/debug/enable_breakpoints", true);
+	bool sdk_full_api = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/sdk_full_api", true);
 
 	String cache_dir = get_cache_dir();
 	if (cache_dir.is_empty()) {
@@ -553,7 +562,12 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 	hash_input += "\n--" + String::num_uint64(CPPSCRIPT_RUNTIME_ABI_VERSION);
 	hash_input += "\n--" + compiler_path;
 	hash_input += "\n--" + extra_flags;
+	hash_input += "\n--" + defines;
 	hash_input += "\n--" + optimization;
+	hash_input += "\n--" + target_platform;
+	hash_input += "\n--" + String(warnings_as_errors ? "Werror" : "");
+	hash_input += "\n--" + String(enable_breakpoints ? "dbg" : "nodebug");
+	hash_input += "\n--" + String(sdk_full_api ? "full" : "lite");
 	hash_input += "\n--" + header_source;
 	hash_input += "\n--" + runtime_header_source;
 	String hash = hash_input.sha256_text();
@@ -609,9 +623,39 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 	if (!optimization.is_empty()) {
 		args.push_back(optimization);
 	}
-	args.push_back("-g");
+	if (enable_breakpoints) {
+		args.push_back("-g");
+	}
+	if (warnings_as_errors) {
+		args.push_back("-Werror");
+	}
 	if (!compiler_path.to_lower().contains("clang")) {
 		args.push_back("-Wno-pmf-conversions");
+	}
+	if (!defines.is_empty()) {
+		Vector<String> def_list = defines.split(";", false);
+		// Also support space-separated.
+		if (def_list.size() == 1 && defines.contains(" ") && !defines.contains(";")) {
+			def_list = defines.split(" ", false);
+		}
+		for (String d : def_list) {
+			d = d.strip_edges();
+			if (d.is_empty()) continue;
+			if (!d.begins_with("-D")) d = "-D" + d;
+			args.push_back(d);
+		}
+	}
+	if (!sdk_full_api) {
+		args.push_back("-DCPPSCRIPT_LITE_API");
+	}
+	if (!target_platform.is_empty() && target_platform != "auto") {
+		// Inform cross-compilation: pass platform define and adjust suffix handling.
+		args.push_back("-DCPPSCRIPT_TARGET_" + target_platform.to_upper());
+		if (target_platform == "windows") {
+			// MinGW cross: keep shared.
+		} else if (target_platform == "web") {
+			// Emscripten handled via toolchain wrapper; defines control headers.
+		}
 	}
 	args.push_back("-I" + include_dir);
 	if (!source_file_path.is_empty()) {
