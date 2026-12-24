@@ -96,6 +96,7 @@ void initialize_cppscript_module(ModuleInitializationLevel p_level) {
 		GLOBAL_DEF("cppscript/editor/semantic_completion", true);
 		GLOBAL_DEF("cppscript/debug/enable_breakpoints", true);
 		GLOBAL_DEF("cppscript/export/enable_all_targets", true);
+		GLOBAL_DEF("cppscript/runtime/allow_runtime_compile", true);
 
 		GDREGISTER_CLASS(CppScript);
 		GDREGISTER_INTERNAL_CLASS(CppScriptCompiledLibrary);

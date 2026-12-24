@@ -38,6 +38,7 @@ class CppScriptEditorPlugin : public EditorPlugin {
 	void _clear_compiler_cache();
 	void _show_build_log();
 	void _check_toolchain();
+	void _apply_toolchain_preset(const String &p_compiler, const String &p_target);
 
 public:
 	CppScriptEditorPlugin();

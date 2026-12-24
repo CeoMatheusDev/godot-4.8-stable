@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "core/string/ustring.h"
+
 class PhysXProjectSettings {
 public:
 	static inline int dispatcher_threads = 0;
@@ -38,8 +40,14 @@ public:
 	static inline float contact_recycle_radius = 0.0f;
 	static inline float sleep_angular_threshold = 0.0f;
 	static inline float sleep_time_before_sleep = 0.5f;
-	static inline bool enable_soft_body_self_collision = false;
+	// Spatial-hash broadphase keeps self-collision near-linear, so it is on by default.
+	static inline bool enable_soft_body_self_collision = true;
 	static inline bool enable_gpu_dynamics = false;
+	// PhysX Visual Debugger (PVD) connection, established once at startup.
+	static inline bool pvd_enable = false;
+	static inline String pvd_host = "127.0.0.1";
+	static inline int pvd_port = 5425;
+	static inline int pvd_timeout_ms = 100;
 	static inline int solver_position_iterations = 8;
 
 	static void register_settings();

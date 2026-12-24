@@ -49,6 +49,13 @@ CppScriptEditorPlugin::CppScriptEditorPlugin() {
 	add_tool_menu_item("Clear CppScript Cache", callable_mp(this, &CppScriptEditorPlugin::_clear_compiler_cache));
 	add_tool_menu_item("Show CppScript Build Log", callable_mp(this, &CppScriptEditorPlugin::_show_build_log));
 	add_tool_menu_item("Check CppScript Toolchain", callable_mp(this, &CppScriptEditorPlugin::_check_toolchain));
+	// Toolchain presets: set compiler_path + target_platform for the common
+	// host/cross toolchains (the names match what the export plugin expects).
+	add_tool_menu_item("CppScript Toolchain Preset: Linux (native)", callable_mp(this, &CppScriptEditorPlugin::_apply_toolchain_preset).bind("g++", "linux"));
+	add_tool_menu_item("CppScript Toolchain Preset: Windows (MinGW-w64)", callable_mp(this, &CppScriptEditorPlugin::_apply_toolchain_preset).bind("x86_64-w64-mingw32-g++", "windows"));
+	add_tool_menu_item("CppScript Toolchain Preset: macOS (native)", callable_mp(this, &CppScriptEditorPlugin::_apply_toolchain_preset).bind("clang++", "macos"));
+	add_tool_menu_item("CppScript Toolchain Preset: Android (NDK)", callable_mp(this, &CppScriptEditorPlugin::_apply_toolchain_preset).bind("aarch64-linux-android-clang++", "android"));
+	add_tool_menu_item("CppScript Toolchain Preset: Web (Emscripten)", callable_mp(this, &CppScriptEditorPlugin::_apply_toolchain_preset).bind("em++", "web"));
 
 	// Shown in the Debugger > Monitors tab as custom monitors.
 	if (Performance *performance = Performance::get_singleton()) {
@@ -65,6 +72,11 @@ CppScriptEditorPlugin::~CppScriptEditorPlugin() {
 	remove_tool_menu_item("Clear CppScript Cache");
 	remove_tool_menu_item("Show CppScript Build Log");
 	remove_tool_menu_item("Check CppScript Toolchain");
+	remove_tool_menu_item("CppScript Toolchain Preset: Linux (native)");
+	remove_tool_menu_item("CppScript Toolchain Preset: Windows (MinGW-w64)");
+	remove_tool_menu_item("CppScript Toolchain Preset: macOS (native)");
+	remove_tool_menu_item("CppScript Toolchain Preset: Android (NDK)");
+	remove_tool_menu_item("CppScript Toolchain Preset: Web (Emscripten)");
 }
 
 void CppScriptEditorPlugin::_clear_compiler_cache() {
@@ -108,33 +120,20 @@ void CppScriptEditorPlugin::_show_build_log() {
 }
 
 void CppScriptEditorPlugin::_check_toolchain() {
-	ProjectSettings *settings = ProjectSettings::get_singleton();
-	String compiler = settings->get_setting("cppscript/compiler/compiler_path", String("g++"));
-	if (compiler.is_empty()) {
-		compiler = "g++";
+	String info;
+	String error;
+	if (CppScriptCompiler::probe_toolchain(String(), &info, &error)) {
+		print_line("CppScript toolchain check: OK");
+		print_line("  " + info.replace("\n", "\n  "));
+	} else {
+		ERR_PRINT("CppScript toolchain check failed: " + error);
 	}
-	String target = settings->get_setting("cppscript/compiler/target_platform", String("auto"));
+}
 
-	List<String> args;
-	args.push_back("--version");
-	String output;
-	int exit_code = -1;
-	Error err = OS::get_singleton()->execute(compiler, args, &output, &exit_code, true);
-	if (err != OK) {
-		ERR_PRINT(vformat("CppScript: compiler '%s' could not be started. Check 'cppscript/compiler/compiler_path'.", compiler));
-		return;
-	}
-	if (exit_code != 0) {
-		ERR_PRINT(vformat("CppScript: compiler '%s' exited with code %d when asked for its version.", compiler, exit_code));
-		return;
-	}
-	String include_dir = CppScriptCompiler::get_include_dir();
-	if (include_dir.is_empty()) {
-		ERR_PRINT("CppScript: runtime headers not found. Set 'cppscript/compiler/include_path' in Project Settings.");
-		return;
-	}
-	print_line("CppScript toolchain check: OK");
-	print_line("  compiler: " + compiler + " (" + output.get_slice("\n", 0).strip_edges() + ")");
-	print_line("  target platform: " + target);
-	print_line("  runtime headers: " + include_dir);
+void CppScriptEditorPlugin::_apply_toolchain_preset(const String &p_compiler, const String &p_target) {
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	settings->set_setting("cppscript/compiler/compiler_path", p_compiler);
+	settings->set_setting("cppscript/compiler/target_platform", p_target);
+	print_line(vformat("CppScript: toolchain preset applied (compiler '%s', target '%s').", p_compiler, p_target));
+	_check_toolchain();
 }

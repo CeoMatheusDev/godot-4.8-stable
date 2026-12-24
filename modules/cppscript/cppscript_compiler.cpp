@@ -66,7 +66,7 @@ String compilation_configuration_hash() {
 	String flags = settings->get_setting("cppscript/compiler/extra_flags", String());
 	String defines = settings->get_setting("cppscript/compiler/defines", String());
 	String optimization = settings->get_setting("cppscript/compiler/optimization", String("-O0"));
-	String target_platform = settings->get_setting("cppscript/compiler/target_platform", String());
+	String target_platform = CppScriptCompiler::resolve_target_platform();
 	bool warnings_as_errors = settings->get_setting("cppscript/compiler/warnings_as_errors", false);
 	bool sdk_full_api = settings->get_setting("cppscript/compiler/sdk_full_api", true);
 	String include_dir = CppScriptCompiler::get_include_dir();
@@ -387,15 +387,84 @@ CppScriptCompiledLibrary::~CppScriptCompiledLibrary() {
 	}
 }
 
-String CppScriptCompiler::library_suffix() {
-	String os_name = OS::get_singleton()->get_name().to_lower();
+String CppScriptCompiler::resolve_target_platform() {
+	String target = String(ProjectSettings::get_singleton()->get_setting("cppscript/compiler/target_platform", String("auto"))).to_lower();
+	if (!target.is_empty() && target != "auto") {
+		return target;
+	}
+	const String os_name = OS::get_singleton()->get_name().to_lower();
 	if (os_name.contains("windows")) {
-		return "dll";
+		return "windows";
 	}
 	if (os_name.contains("macos") || os_name.contains("osx")) {
+		return "macos";
+	}
+	if (os_name.contains("android")) {
+		return "android";
+	}
+	if (os_name.contains("ios")) {
+		return "ios";
+	}
+	if (os_name.contains("web")) {
+		return "web";
+	}
+	return "linux";
+}
+
+String CppScriptCompiler::library_suffix_for_target(const String &p_target) {
+	const String target = p_target.to_lower();
+	if (target == "windows") {
+		return "dll";
+	}
+	if (target == "macos") {
 		return "dylib";
 	}
+	if (target == "web") {
+		// Emscripten side modules are emitted as .wasm.
+		return "wasm";
+	}
 	return "so";
+}
+
+String CppScriptCompiler::library_suffix() {
+	return library_suffix_for_target(resolve_target_platform());
+}
+
+bool CppScriptCompiler::probe_toolchain(const String &p_target, String *r_info, String *r_error) {
+	const String target = p_target.is_empty() ? resolve_target_platform() : p_target.to_lower();
+	String compiler = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/compiler_path", String("g++"));
+	if (compiler.is_empty()) {
+		compiler = "g++";
+	}
+	List<String> args;
+	args.push_back("--version");
+	String output;
+	int exit_code = -1;
+	const Error err = OS::get_singleton()->execute(compiler, args, &output, &exit_code, true);
+	if (err != OK) {
+		if (r_error != nullptr) {
+			*r_error = vformat("compiler '%s' could not be started. Check 'cppscript/compiler/compiler_path'.", compiler);
+		}
+		return false;
+	}
+	if (exit_code != 0) {
+		if (r_error != nullptr) {
+			*r_error = vformat("compiler '%s' exited with code %d when asked for its version.", compiler, exit_code);
+		}
+		return false;
+	}
+	const String include_dir = get_include_dir();
+	if (include_dir.is_empty()) {
+		if (r_error != nullptr) {
+			*r_error = "runtime headers not found. Set 'cppscript/compiler/include_path' in Project Settings.";
+		}
+		return false;
+	}
+	if (r_info != nullptr) {
+		*r_info = vformat("compiler: %s (%s)\ntarget platform: %s\nlibrary suffix: .%s\nruntime headers: %s",
+				compiler, output.get_slice("\n", 0).strip_edges(), target, library_suffix_for_target(target), include_dir);
+	}
+	return true;
 }
 
 String CppScriptCompiler::get_include_dir() {
@@ -581,9 +650,9 @@ void CppScriptCompiler::parse_diagnostics(const String &p_output, const String &
 	}
 }
 
-CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const String &p_script_path, bool p_force) {
+CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const String &p_script_path, bool p_force, const String &p_target_override) {
 	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
-	CppScriptCompileResult result = _compile_uncached(p_source, p_script_path, p_force);
+	CppScriptCompileResult result = _compile_uncached(p_source, p_script_path, p_force, p_target_override);
 	const uint64_t duration_usec = OS::get_singleton()->get_ticks_usec() - start_usec;
 
 	CppScriptBuildRecord record;
@@ -628,7 +697,11 @@ double CppScriptCompiler::monitor_failed_compiles() {
 	return (double)get_build_stats().failures;
 }
 
-CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_source, const String &p_script_path, bool p_force) {
+CppScriptCompileResult CppScriptCompiler::compile_for_target(const String &p_source, const String &p_script_path, const String &p_target_platform) {
+	return compile(p_source, p_script_path, false, p_target_platform);
+}
+
+CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_source, const String &p_script_path, bool p_force, const String &p_target_override) {
 	CppScriptCompileResult result;
 	result.configuration_hash = compilation_configuration_hash();
 
@@ -651,7 +724,10 @@ CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_sour
 	String extra_flags = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/extra_flags", String());
 	String defines = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/defines", String());
 	String optimization = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/optimization", String("-O0"));
-	String target_platform = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/target_platform", String());
+	// An explicit override (export cross-compile) beats the project setting;
+	// "auto" resolves to the host platform family. Everything downstream of
+	// this point (hash, suffix, shared flags, defines) follows the target.
+	String target_platform = p_target_override.is_empty() ? resolve_target_platform() : p_target_override.to_lower();
 	bool warnings_as_errors = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/warnings_as_errors", false);
 	bool enable_breakpoints = ProjectSettings::get_singleton()->get_setting("cppscript/debug/enable_breakpoints", true);
 	bool sdk_full_api = ProjectSettings::get_singleton()->get_setting("cppscript/compiler/sdk_full_api", true);
@@ -696,7 +772,7 @@ CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_sour
 
 	// Never overwrite a library that may still be loaded by an instance.
 	String build_id = String::num_uint64(OS::get_singleton()->get_process_id()) + "-" + String::num_uint64(OS::get_singleton()->get_ticks_usec());
-	String output_path = cache_dir.path_join(hash + "-" + build_id + "." + library_suffix());
+	String output_path = cache_dir.path_join(hash + "-" + build_id + "." + library_suffix_for_target(target_platform));
 	String dependency_path = cache_dir.path_join(hash + "-" + build_id + ".d");
 	result.output_path = output_path;
 
@@ -718,11 +794,16 @@ CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_sour
 
 	List<String> args;
 	args.push_back("-std=c++17");
-	String os_name = OS::get_singleton()->get_name().to_lower();
-	if (os_name.contains("windows")) {
+	// Shared-library flags follow the *target* platform, so a cross compiler
+	// produces a library that actually loads on the target.
+	if (target_platform == "windows") {
 		args.push_back("-shared");
-	} else if (os_name.contains("macos") || os_name.contains("osx")) {
+	} else if (target_platform == "macos") {
 		args.push_back("-dynamiclib");
+		args.push_back("-fPIC");
+	} else if (target_platform == "web") {
+		// Emscripten side module, loadable by a WASM host.
+		args.push_back("-sSIDE_MODULE=1");
 		args.push_back("-fPIC");
 	} else {
 		args.push_back("-shared");
@@ -764,15 +845,9 @@ CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_sour
 	if (!sdk_full_api) {
 		args.push_back("-DCPPSCRIPT_LITE_API");
 	}
-	if (!target_platform.is_empty() && target_platform != "auto") {
-		// Inform cross-compilation: pass platform define and adjust suffix handling.
-		args.push_back("-DCPPSCRIPT_TARGET_" + target_platform.to_upper());
-		if (target_platform == "windows") {
-			// MinGW cross: keep shared.
-		} else if (target_platform == "web") {
-			// Emscripten handled via toolchain wrapper; defines control headers.
-		}
-	}
+	// The resolved target is always defined, including for "auto" (host) builds,
+	// so script code can branch on CPPSCRIPT_TARGET_* reliably.
+	args.push_back("-DCPPSCRIPT_TARGET_" + target_platform.to_upper());
 	args.push_back("-I" + include_dir);
 	if (!source_file_path.is_empty()) {
 		String source_dir = source_file_path.get_base_dir();
