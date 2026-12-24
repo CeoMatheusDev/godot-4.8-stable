@@ -38,6 +38,7 @@
 CppScriptInstance::CppScriptInstance(Ref<CppScript> p_script, Object *p_owner, Ref<CppScriptCompiledLibrary> p_library) :
 		script(p_script), library(p_library), owner(p_owner) {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (library.is_valid()) {
 		const CppScriptLibrary *lib = library->get_library();
 		if (lib && lib->create_instance) {
@@ -48,6 +49,7 @@ CppScriptInstance::CppScriptInstance(Ref<CppScript> p_script, Object *p_owner, R
 
 CppScriptInstance::~CppScriptInstance() {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (script.is_valid()) {
 		MutexLock lock(script->lifecycle_mutex);
 		script->instances.erase(this);
@@ -63,6 +65,7 @@ CppScriptInstance::~CppScriptInstance() {
 
 bool CppScriptInstance::set(const StringName &p_name, const Variant &p_value) {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (!instance || library.is_null()) {
 		return false;
 	}
@@ -93,6 +96,7 @@ bool CppScriptInstance::set(const StringName &p_name, const Variant &p_value) {
 
 bool CppScriptInstance::get(const StringName &p_name, Variant &r_ret) const {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (!instance || library.is_null()) {
 		return false;
 	}
@@ -123,6 +127,7 @@ bool CppScriptInstance::get(const StringName &p_name, Variant &r_ret) const {
 
 void CppScriptInstance::get_property_list(List<PropertyInfo> *r_properties) const {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (library.is_null()) {
 		return;
 	}
@@ -138,6 +143,7 @@ void CppScriptInstance::get_property_list(List<PropertyInfo> *r_properties) cons
 
 Variant::Type CppScriptInstance::get_property_type(const StringName &p_name, bool *r_is_valid) const {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (library.is_valid()) {
 		for (const CppScriptPropertyMetadata &prop : library->get_metadata().properties) {
 			if (prop.name == p_name) {
@@ -156,6 +162,7 @@ Variant::Type CppScriptInstance::get_property_type(const StringName &p_name, boo
 
 void CppScriptInstance::validate_property(PropertyInfo &p_property) const {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (library.is_null()) {
 		return;
 	}
@@ -179,6 +186,7 @@ bool CppScriptInstance::property_get_revert(const StringName &p_name, Variant &r
 
 void CppScriptInstance::get_method_list(List<MethodInfo> *r_list) const {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (library.is_null()) {
 		return;
 	}
@@ -189,11 +197,13 @@ void CppScriptInstance::get_method_list(List<MethodInfo> *r_list) const {
 
 bool CppScriptInstance::has_method(const StringName &p_method) const {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	return library.is_valid() && library->get_metadata().has_method(p_method);
 }
 
 int CppScriptInstance::get_method_argument_count(const StringName &p_method, bool *r_is_valid) const {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (library.is_valid()) {
 		for (const CppScriptMethodMetadata &method : library->get_metadata().methods) {
 			if (method.name == p_method) {
@@ -212,6 +222,7 @@ int CppScriptInstance::get_method_argument_count(const StringName &p_method, boo
 
 Variant CppScriptInstance::callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	r_error.error = Callable::CallError::CALL_OK;
 	if (!instance || library.is_null()) {
 		r_error.error = Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL;
@@ -254,6 +265,7 @@ Variant CppScriptInstance::call_const(const StringName &p_method, const Variant 
 
 void CppScriptInstance::notification(int p_notification, bool p_reversed) {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (!instance || library.is_null()) {
 		return;
 	}
@@ -272,6 +284,7 @@ ScriptLanguage *CppScriptInstance::get_language() {
 
 void *CppScriptInstance::prepare_reload(const Ref<CppScriptCompiledLibrary> &p_library) {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	if (p_library.is_null() || p_library == library) {
 		return nullptr;
 	}
@@ -312,6 +325,8 @@ void *CppScriptInstance::prepare_reload(const Ref<CppScriptCompiledLibrary> &p_l
 			}
 			const Variant::Type *old_type = old_types.getptr(StringName(prop.name));
 			if (!old_type || *old_type != cppscript_variant_type_from_name(prop.type)) {
+				// Dropped on purpose: the stored value cannot be converted to the new type.
+				WARN_PRINT(vformat("CppScript hot reload: property '%s' changed type, its value was reset to the default.", prop.name));
 				continue;
 			}
 			CppScriptVariant c_value{};
@@ -329,6 +344,7 @@ void *CppScriptInstance::prepare_reload(const Ref<CppScriptCompiledLibrary> &p_l
 
 void CppScriptInstance::commit_reload(const Ref<CppScriptCompiledLibrary> &p_library, void *p_instance) {
 	CppScript::ExecutionGuard execution(script.ptr());
+	CppScriptCallScope call_scope;
 	ERR_FAIL_NULL(p_instance);
 	Ref<CppScriptCompiledLibrary> old_library = library;
 	if (old_library.is_valid() && instance) {

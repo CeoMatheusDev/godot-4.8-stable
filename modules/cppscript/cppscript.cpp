@@ -368,6 +368,26 @@ Error CppScript::reload(bool p_keep_state) {
 	return _reload(p_keep_state, true);
 }
 
+// Returns true when `p_owner` is still an instance of the base named by a CppScript.
+// The base is either a native class (checked with ClassDB) or another CppScript global class
+// (checked by walking the owner's script chain).
+static bool owner_inherits_base(Object *p_owner, const String &p_base) {
+	if (p_base.is_empty() || p_owner == nullptr) {
+		return true;
+	}
+	if (ClassDB::class_exists(p_base)) {
+		return p_owner->is_class(p_base);
+	}
+	Ref<Script> script = p_owner->get_script();
+	while (script.is_valid()) {
+		if (script->get_global_name() == StringName(p_base)) {
+			return true;
+		}
+		script = script->get_base_script();
+	}
+	return false;
+}
+
 Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScriptCompileResult *p_precompiled) {
 	MutexLock lock(lifecycle_mutex);
 	// Native calls may call back into Godot and request a reload themselves.
@@ -385,11 +405,8 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScrip
 		if (!GLOBAL_GET("cppscript/hot_reload/enabled")) {
 			return ERR_UNAVAILABLE;
 		}
-		// preserve_state controls whether full C++ member state is serialized beyond exported properties.
-		// When disabled (default), only exported properties are preserved (current prepare_reload behavior).
-		// When enabled, future serialization hooks will preserve additional state.
-		bool preserve = GLOBAL_GET("cppscript/hot_reload/preserve_state");
-		(void)preserve;
+		// Exported properties are always carried over to the new library (see prepare_reload).
+		// Other C++ member state is not preserved.
 	}
 	reloading = true;
 
@@ -445,7 +462,7 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScrip
 		// Existing owners cannot change their native Godot class on reload.
 		for (CppScriptInstance *instance : instances) {
 			String base = new_library->get_metadata().base_name;
-			if (!ClassDB::class_exists(base) || !instance->get_owner()->is_class(base)) {
+			if (!owner_inherits_base(instance->get_owner(), base)) {
 				reloading = false;
 				compile_error = "The new CppScript base class is incompatible with an existing owner.";
 				return ERR_INVALID_DATA;

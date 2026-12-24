@@ -82,7 +82,7 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 - Custom **CPU Position-Based Solver** (`physx_soft_body_3d.cpp`) with optional self-collision.
 - Stretch/bend links, pressure, damping, pinned points, forces/impulses, area gravity & wind.
 - Contacts with **all** static/kinematic/rigid shapes (friction + impulses both directions); ray hits supported.
-- **Self-collision** and **inter-soft collisions** are opt-in with `physics/physx_3d/enable_soft_body_self_collision = true` (distance-based PBD repulsion). The check compares every pair of nodes on each solver iteration, so it is off by default and costs the most on large soft bodies.
+- **Self-collision** and **inter-soft collisions** are opt-in with `physics/physx_3d/enable_soft_body_self_collision = true` (distance-based PBD repulsion). The check compares every pair of nodes on each solver iteration (linked pairs are skipped through a set built once per solve). It is off by default and costs the most on large soft bodies.
 - Face-based collisions and drag now applied (previously stored only).
 
 ### Vehicles, Articulations & Character Bodies
@@ -224,7 +224,7 @@ These are the gaps in this build. Each one is either a missing build or a missin
 | Articulations | `PxArticulationReducedCoordinate` is not used. Godot's API has no articulation type to map it to. |
 | Native character controller | No `PxController` integration. `CharacterBody3D` uses `test_motion`. |
 | PhysX vehicle SDK | Not compiled. `VehicleBody3D` runs on Godot's raycast-wheel model. |
-| Soft-body self-collision | Opt-in. Cost grows with the square of the node count; off by default. |
+| Soft-body self-collision | Opt-in. Pair checks grow with the square of the node count (no spatial hash yet); off by default. |
 | Debug UI | Two custom monitors only. No contact, sleep or vehicle panel. |
 | Per-body solver settings | Solver iterations are global project settings only. |
 | Tests | Not executed in the environment where this README was updated. Run the suite before relying on a change. |

@@ -8,7 +8,7 @@
 
 > **Hot-reloadable C++ scripting with Godot editor integration. Targets are built with your own toolchain; see [Limitations](#limitations).**
 
-CppScript is a Godot 4.8 module that registers a complete C++ scripting language (`*.cpp`) and resource format. Scripts are compiled to shared libraries with GCC/Clang, loaded through a versioned C ABI, and fully integrated with the editor: validation, diagnostics, semantic code completion, inspector exports, debugging and one-click export for **any** Godot target.
+CppScript is a Godot 4.8 module that registers a complete C++ scripting language (`*.cpp`) and resource format. Scripts are compiled to shared libraries with GCC/Clang, loaded through a versioned C ABI, and fully integrated with the editor: validation, diagnostics, semantic code completion, inspector exports, debugging and one-click export for the host platform (cross-target export is not available yet).
 
 ---
 
@@ -36,11 +36,12 @@ CppScript is a Godot 4.8 module that registers a complete C++ scripting language
 
 ## Overview
 
-CppScript compiles each script file into an isolated shared library (`*.so` / `*.dylib` / `*.dll` / `*.wasm`) that exports a single entry point `cppscript_get_library`. The engine communicates with scripts exclusively through `include/cppscript/cppscript_runtime.h` (stable ABI v4), so recompilation never corrupts running instances.
+CppScript compiles each script file into an isolated shared library (`*.so` / `*.dylib` / `*.dll` / `*.wasm`) that exports a single entry point `cppscript_get_library`. The engine communicates with scripts exclusively through `include/cppscript/cppscript_runtime.h` (stable ABI v5), so recompilation never corrupts running instances.
 
 **Design goals:**
 
 - **Safety:** object references cross the ABI as Godot `ObjectID`s; every call resolves via `ObjectDB`, so a retained C++ wrapper becomes invalid after its Godot object is freed instead of dangling.
+- **Exceptions:** C++ exceptions thrown by script methods, property accessors or `_notification` are caught at the ABI boundary, reported with `printerr`, and returned as an error. The engine itself is built with `-fno-exceptions`, so exceptions never cross into it.
 - **Completeness:** full Godot API coverage via generated wrappers + generic `ClassDB` fallback; script-to-script inheritance supported.
 - **Determinism:** incremental builds, dependency tracking via GCC/Clang `.d` files, content-hash caching.
 - **Ergonomics:** background compilation, non-blocking editor, preserved state on reload, semantic completion and breakpoints.
@@ -55,14 +56,14 @@ CppScript compiles each script file into an isolated shared library (`*.so` / `*
 | **Inheritance** | Native base (`Node`, `Resource`, …) **and** script-to-script (`Derived : BaseCppScript`) via `get_base_script()` |
 | **SDK Coverage** | Complete Godot API — generated wrappers for all `Node*` types + generic `Variant`/`Object` fallback; no more subset |
 | **Exports** | Properties, methods and signals appear in the Inspector and are callable from GDScript, C# and the engine |
-| **Hot Reload** | Preserves exported properties **and** optional full state (`hot_reload/preserve_state`); previous library stays active on failure; background threads tracked |
+| **Hot Reload** | Preserves exported properties (other member state is reset); previous library stays active on failure; background threads tracked |
 | **Isolation** | `-fvisibility=hidden` + single exported symbol; libraries never resolve against previous versions |
-| **Caching** | `user://cppscript_cache` keyed by `SHA256(source + compiler + flags + abi + headers + deps)` |
+| **Caching** | `user://cppscript_cache` keyed by `SHA256(source + compiler + flags + abi + headers + deps + compiler binary identity)` |
 | **Threading** | Compilation on `PRIORITY_LOW` worker; edits during build discard stale results |
 | **Diagnostics** | Clang/GCC diagnostics → `ScriptError`/`Warning` with file/line/column; `warnings_as_errors` option |
 | **Completion** | Semantic completion via `ClassDB` (types, members, signals) + lexical fallback |
 | **Debugging** | Native breakpoints (`debug/enable_breakpoints`) and `godot::debug_break()` → Godot debugger |
-| **Cross-Platform** | Set per project via `target_platform`. Each target needs a matching compiler and SDK on the host. |
+| **Cross-Platform** | `target_platform` only adds a define. Libraries are built for the host, so cross-target export is not available yet. |
 | **Build telemetry** | Every compile is timed and recorded: `Tools → Show CppScript Build Log`, plus Debugger monitors |
 | **Toolchain check** | `Tools → Check CppScript Toolchain` runs the configured compiler and checks the runtime headers |
 
@@ -71,7 +72,7 @@ CppScript compiles each script file into an isolated shared library (`*.so` / `*
 ## Requirements
 
 - **Godot 4.8** built from this repository.
-- **Toolchain:** `g++` ≥ 11 or `clang++` ≥ 14 on `PATH` (or absolute path). For cross-exports, set `target_platform` and toolchain accordingly.
+- **Toolchain:** `g++` ≥ 11 or `clang++` ≥ 14 on `PATH` (or absolute path). Cross-target export is not available: scripts are built for the host, and export to another platform is reported as an error (see `cppscript/export/enable_all_targets`).
 - **OS:** Any desktop OS for editor; any Godot export target for runtime.
 
 ---
@@ -148,10 +149,9 @@ CPPSCRIPT_IMPLEMENT_LIBRARY(Player)
 | `cppscript/compiler/warnings_as_errors` | `false` | Treat warnings as errors. |
 | `cppscript/compiler/sdk_full_api` | `true` | Generate full API wrappers. |
 | `cppscript/hot_reload/enabled` | `true` | Reload live instances. |
-| `cppscript/hot_reload/preserve_state` | `false` | Preserve full C++ state via serialization (opt-in). |
 | `cppscript/editor/semantic_completion` | `true` | Use ClassDB for completion. |
 | `cppscript/debug/enable_breakpoints` | `true` | Enable native breakpoints. |
-| `cppscript/export/enable_all_targets` | `true` | Allow export to targets other than the editor's host. Each target still needs its own toolchain. |
+| `cppscript/export/enable_all_targets` | `true` | When the export target differs from the host, the script is not embedded: `true` reports an error, `false` skips it with a warning. Cross-target libraries are not built yet. |
 
 Tools menu (`Project → Tools`):
 
@@ -201,7 +201,7 @@ Editor Save → set_source_code() → update_exports() → compile_async()
 
 - Export plugin compiles each `*.cpp` and embeds binary as `*.cpp.cppscript.bin`.
 - Runtime extracts to `user://cppscript_cache/<sha>` (atomic) and loads via `load_precompiled()`. No compiler needed on player.
-- **All targets:** set `target_platform` and corresponding toolchain (`aarch64-linux-gnu-g++`, `clang --target=wasm32`, etc.).
+- **Host target only:** scripts are compiled for the host. Exporting to another OS is reported as an error (or skipped, see `export/enable_all_targets`). Cross toolchains are not wired up yet.
 
 ---
 
@@ -256,7 +256,7 @@ Tests cover properties, methods, signals, failed-reload recovery, threading, hea
 |---------|-----|
 | `Cannot find cppscript.hpp` | Set `include_path`. |
 | `Failed to run compiler` | Check `compiler_path`. |
-| Hot reload state lost | Enable `preserve_state` or use exported properties. |
+| Hot reload state lost | Only exported properties are preserved. Store other state in exported properties. |
 | `ERR_BUSY` | Automatic retry; avoid reload inside native call. |
 
 ---
@@ -267,6 +267,7 @@ These limits are part of the design or depend on tools that are not in this repo
 
 | Area | Status |
 |------|--------|
+| Cross-target export | Not available. Libraries are built for the host, and the export reports an error for other targets. |
 | Runtime compilation on exported games | Not supported, by design. Exports embed precompiled libraries. Players do not need a compiler, and cannot compile new C++. |
 | Language server (LSP) | Not built. Completion and diagnostics come from the editor integration. Use `clangd` with a `compile_commands.json` for go-to-definition and refactoring. |
 | Debugger (DAP) | Not built. Breakpoints and `godot::debug_break()` work with `clang++ -g` or `g++ -g` and an external debugger. Stepping is not as integrated as GDScript. |

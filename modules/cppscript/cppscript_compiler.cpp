@@ -443,12 +443,65 @@ String CppScriptCompiler::get_cache_dir() {
 	return cache_dir;
 }
 
+namespace {
+
+// Returns a copy of the source with comments and string/char literal contents replaced by spaces.
+// The length and line layout are preserved, so positions found in the result also index the original.
+String mask_comments_and_literals(const String &p_source) {
+	const int length = p_source.length();
+	Vector<char32_t> out;
+	out.resize(length);
+	char32_t *dst = out.ptrw();
+	int i = 0;
+	while (i < length) {
+		const char32_t c = p_source[i];
+		const char32_t next = i + 1 < length ? p_source[i + 1] : 0;
+		if (c == '/' && next == '/') {
+			while (i < length && p_source[i] != '\n') {
+				dst[i++] = ' ';
+			}
+		} else if (c == '/' && next == '*') {
+			dst[i++] = ' ';
+			dst[i++] = ' ';
+			while (i < length && !(p_source[i] == '*' && i + 1 < length && p_source[i + 1] == '/')) {
+				dst[i] = p_source[i] == '\n' ? '\n' : ' ';
+				i++;
+			}
+			for (int k = 0; k < 2 && i < length; k++) {
+				dst[i++] = ' ';
+			}
+		} else if (c == '"' || c == '\'') {
+			const char32_t quote = c;
+			dst[i++] = quote;
+			while (i < length && p_source[i] != quote && p_source[i] != '\n') {
+				if (p_source[i] == '\\' && i + 1 < length) {
+					dst[i++] = ' ';
+				}
+				dst[i++] = ' ';
+			}
+			if (i < length && p_source[i] == quote) {
+				dst[i++] = quote;
+			}
+		} else {
+			dst[i++] = c;
+		}
+	}
+	out.push_back(0);
+	return String(out.ptr());
+}
+
+} // namespace
+
 CppScriptMetadata CppScriptCompiler::parse_source_metadata(const String &p_source) {
+	// Markers inside comments or string literals do not count, so match on the masked text
+	// and read the arguments from the original source at the same positions.
+	const String masked = mask_comments_and_literals(p_source);
 	CppScriptMetadata metadata;
-	int class_pos = p_source.find("CPPSCRIPT_CLASS(");
+	const String macro = "CPPSCRIPT_CLASS(";
+	int class_pos = masked.find(macro);
 	if (class_pos != -1) {
-		int start = class_pos + String("CPPSCRIPT_CLASS(").length();
-		int end = p_source.find(")", start);
+		int start = class_pos + macro.length();
+		int end = masked.find(")", start);
 		if (end != -1) {
 			String args = p_source.substr(start, end - start);
 			int comma = args.find(",");
@@ -456,7 +509,11 @@ CppScriptMetadata CppScriptCompiler::parse_source_metadata(const String &p_sourc
 				metadata.class_name = trimmed_identifier(args.substr(0, comma));
 				String base = args.substr(comma + 1).strip_edges();
 				base = base.trim_prefix("public ").trim_prefix("protected ").trim_prefix("private ").strip_edges();
-				if (base.begins_with("\"") && base.ends_with("\"")) {
+				if (base.length() >= 2 && base.begins_with("\"") && base.ends_with("\"")) {
+					// A quoted base names the engine class directly, e.g. CPPSCRIPT_CLASS(MyNode, "Node2D").
+					base = base.substr(1, base.length() - 2).strip_edges();
+				}
+				if (base.is_empty()) {
 					base = "Node";
 				}
 				metadata.base_name = trimmed_identifier(base);
@@ -464,8 +521,8 @@ CppScriptMetadata CppScriptCompiler::parse_source_metadata(const String &p_sourc
 			}
 		}
 	}
-	metadata.is_tool = p_source.contains("CPPSCRIPT_TOOL");
-	metadata.is_abstract = p_source.contains("CPPSCRIPT_ABSTRACT");
+	metadata.is_tool = masked.contains("CPPSCRIPT_TOOL");
+	metadata.is_abstract = masked.contains("CPPSCRIPT_ABSTRACT");
 	return metadata;
 }
 
@@ -621,6 +678,8 @@ CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_sour
 	hash_input += "\n--" + String(warnings_as_errors ? "Werror" : "");
 	hash_input += "\n--" + String(enable_breakpoints ? "dbg" : "nodebug");
 	hash_input += "\n--" + String(sdk_full_api ? "full" : "lite");
+	// Covers the resolved compiler binary (path, mtime, size) and the include directory.
+	hash_input += "\n--" + result.configuration_hash;
 	hash_input += "\n--" + header_source;
 	hash_input += "\n--" + runtime_header_source;
 	String hash = hash_input.sha256_text();
