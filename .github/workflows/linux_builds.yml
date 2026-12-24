@@ -243,6 +243,12 @@ jobs:
           ${{ matrix.bin }} --help
           ${{ matrix.bin }} --headless --test --force-colors
 
+      - name: CppScript integration and export tests
+        if: matrix.build-mono
+        run: |
+          bash modules/cppscript/tests/run.sh "${{ matrix.bin }}"
+          bash modules/cppscript/tests/export.sh "${{ matrix.bin }}"
+
       - name: .NET source generators tests
         if: matrix.build-mono
         run: |
