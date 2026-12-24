@@ -16,8 +16,9 @@ bash modules/cppscript/tests/export.sh
 ```
 
 The tests require a C++ compiler on `PATH`. They create temporary projects and
-check property and method access, signals, dependency changes and failed
-reload recovery. A compilation error is intentionally printed during the test.
+check property and method access, signals, dependency changes, failed reload
+recovery, and safe access through a wrapper after its node is freed. A
+compilation error is intentionally printed during the test.
 The export test runs a packed project without a compiler on `PATH`.
 
 In the project settings, set `cppscript/compiler/include_path` to the
@@ -43,6 +44,10 @@ CPPSCRIPT_IMPLEMENT_LIBRARY(Player)
 The script's exported properties appear in the Inspector. Reloading preserves
 exported writable properties with matching names when their types can be
 assigned. The previous library remains active when compilation fails.
+Object references cross the C ABI as Godot instance IDs. Every call resolves
+the ID through `ObjectDB`, so a C++ wrapper retained after its Godot object is
+freed becomes invalid instead of dereferencing freed memory. This changes the
+runtime ABI to version 4; scripts are rebuilt automatically when loaded.
 Set `cppscript/hot_reload/enabled` to false to prevent reloading live instances.
 Compiler output is cached under the project's data directory. Local header
 changes invalidate the cache through GCC/Clang dependency files.

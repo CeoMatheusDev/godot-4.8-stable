@@ -394,7 +394,7 @@ void CppScriptLanguage::debug_get_stack_level_locals(int p_level, List<String> *
 }
 
 void CppScriptLanguage::debug_get_stack_level_members(int p_level, List<String> *r_members, List<Variant> *r_values, int p_max_subitems, int p_max_depth) {
-	Object *owner = static_cast<Object *>(cppscript_debug_get_stack_owner(p_level));
+	Object *owner = cppscript_debug_get_stack_owner(p_level);
 	if (!owner) {
 		return;
 	}
@@ -424,7 +424,7 @@ void CppScriptLanguage::debug_get_globals(List<String> *r_globals, List<Variant>
 }
 
 String CppScriptLanguage::debug_parse_stack_level_expression(int p_level, const String &p_expression, int p_max_subitems, int p_max_depth) {
-	Object *owner = static_cast<Object *>(cppscript_debug_get_stack_owner(p_level));
+	Object *owner = cppscript_debug_get_stack_owner(p_level);
 	if (!owner) {
 		return String();
 	}

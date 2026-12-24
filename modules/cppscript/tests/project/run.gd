@@ -13,6 +13,9 @@ class ReloadHost extends Node:
 		resume.wait()
 
 func _initialize():
+	call_deferred("_run")
+
+func _run() -> void:
 	var script = load("res://player.cpp")
 	if script == null or not script.can_instantiate():
 		quit(1)
@@ -52,6 +55,14 @@ func _initialize():
 	# The failed compilation should leave the previous instance usable.
 	var error = script.reload(true)
 	ok = ok and error != OK and node.call("multiply", 3) == 30
+	var temporary := Node.new()
+	temporary.name = "Temporary"
+	node.add_child(temporary)
+	node.call("cache_child")
+	temporary.queue_free()
+	await process_frame
+	await process_frame
+	ok = ok and not node.call("cached_child_is_valid") and node.call("cached_child_name").is_empty()
 	host.free()
 	print("CppScript integration test: ", "PASS" if ok else "FAIL")
 	quit(0 if ok else 1)

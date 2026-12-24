@@ -157,7 +157,7 @@ public:
 	double float_value = 0.0;
 	double vector_value[4] = { 0.0, 0.0, 0.0, 0.0 };
 	std::string string_value;
-	void *object_value = nullptr;
+	uint64_t object_value = 0;
 
 	Variant() = default;
 	Variant(std::nullptr_t) {}
@@ -209,7 +209,7 @@ public:
 			case STRING:
 				return !string_value.empty();
 			case OBJECT:
-				return object_value != nullptr;
+				return object_value != 0;
 			default:
 				return false;
 		}
@@ -285,8 +285,8 @@ public:
 		return Color();
 	}
 
-	void *as_object_handle() const {
-		return type == OBJECT ? object_value : nullptr;
+	uint64_t as_object_handle() const {
+		return type == OBJECT ? object_value : 0;
 	}
 };
 
@@ -589,7 +589,7 @@ inline CppScriptClassInfo init_class_info(const char *p_class, const char *p_bas
 struct StackFrameGuard {
 	bool active = false;
 
-	StackFrameGuard(const char *p_function, const char *p_source, int p_line, void *p_owner) {
+	StackFrameGuard(const char *p_function, const char *p_source, int p_line, uint64_t p_owner) {
 		const CppScriptAPI *a = api();
 		if (a && a->push_stack_frame) {
 			a->push_stack_frame(p_function, p_source, p_line, p_owner);
@@ -843,7 +843,7 @@ struct LibraryHolder {
 		api_storage() = p_api;
 	}
 
-	static void *create_instance(void *p_owner_handle) {
+	static void *create_instance(uint64_t p_owner_handle) {
 		Class *instance = new Class();
 		instance->_cppscript_set_handle(p_owner_handle);
 		return instance;
@@ -981,17 +981,17 @@ struct LibraryHolder {
 
 class Object {
 protected:
-	void *_cppscript_handle = nullptr;
+	uint64_t _cppscript_handle = 0;
 
 public:
 	Object() = default;
-	explicit Object(void *p_handle) :
+	explicit Object(uint64_t p_handle) :
 			_cppscript_handle(p_handle) {}
 	virtual ~Object() = default;
 
-	void _cppscript_set_handle(void *p_handle) { _cppscript_handle = p_handle; }
-	void *_cppscript_get_handle() const { return _cppscript_handle; }
-	bool is_valid() const { return _cppscript_handle != nullptr; }
+	void _cppscript_set_handle(uint64_t p_handle) { _cppscript_handle = p_handle; }
+	uint64_t _cppscript_get_handle() const { return _cppscript_handle; }
+	bool is_valid() const { return _cppscript_handle != 0 && detail::api() && detail::api()->get_instance_id && detail::api()->get_instance_id(_cppscript_handle) != 0; }
 
 	// Lifecycle hooks (overridable by scripts).
 	virtual void _ready() {}
@@ -1036,7 +1036,7 @@ public:
 };
 
 inline Variant::Variant(Object *p_object) :
-		type(OBJECT), object_value(p_object ? p_object->_cppscript_get_handle() : nullptr) {}
+		type(OBJECT), object_value(p_object ? p_object->_cppscript_get_handle() : 0) {}
 
 class Node : public Object {
 public:
@@ -1368,14 +1368,14 @@ inline void Object::queue_free() {
 
 class Node;
 
-inline Node *wrap_node_handle(void *p_handle) {
-	if (!p_handle) {
+inline Node *wrap_node_handle(uint64_t p_handle) {
+	if (p_handle == 0) {
 		return nullptr;
 	}
 	// Wrappers are non-owning views keyed by the native node pointer. Reusing
 	// them keeps repeated get_node/get_parent calls allocation-free and avoids
 	// leaking wrapper objects.
-	static thread_local std::vector<std::pair<void *, Node *>> cache;
+	static thread_local std::vector<std::pair<uint64_t, Node *>> cache;
 	for (const auto &entry : cache) {
 		if (entry.first == p_handle) {
 			return entry.second;

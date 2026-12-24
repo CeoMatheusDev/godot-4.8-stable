@@ -40,7 +40,7 @@ extern "C" {
 // This must stay a plain C ABI so the script libraries don't need to link
 // against the engine executable nor include internal engine headers.
 
-#define CPPSCRIPT_RUNTIME_ABI_VERSION 3
+#define CPPSCRIPT_RUNTIME_ABI_VERSION 4
 
 typedef enum {
 	CPPSCRIPT_VARIANT_NIL = 0,
@@ -61,7 +61,7 @@ typedef struct CppScriptVariant {
 	double float_value;
 	double vector[4];
 	const char *string_value;
-	void *object_handle;
+	uint64_t object_handle;
 } CppScriptVariant;
 
 enum {
@@ -77,27 +77,27 @@ typedef struct CppScriptAPI {
 	void (*print)(const char *message);
 	void (*printerr)(const char *message);
 
-	int (*call_method)(void *owner_handle, const char *method, const CppScriptVariant *args, int argc, CppScriptVariant *ret);
-	int (*get_property)(void *owner_handle, const char *property, CppScriptVariant *value);
-	int (*set_property)(void *owner_handle, const char *property, const CppScriptVariant *value);
-	int (*has_method)(void *owner_handle, const char *method);
-	int (*has_property)(void *owner_handle, const char *property);
+	int (*call_method)(uint64_t owner_handle, const char *method, const CppScriptVariant *args, int argc, CppScriptVariant *ret);
+	int (*get_property)(uint64_t owner_handle, const char *property, CppScriptVariant *value);
+	int (*set_property)(uint64_t owner_handle, const char *property, const CppScriptVariant *value);
+	int (*has_method)(uint64_t owner_handle, const char *method);
+	int (*has_property)(uint64_t owner_handle, const char *property);
 
-	int (*emit_signal)(void *owner_handle, const char *signal, const CppScriptVariant *args, int argc);
-	int (*connect_signal)(void *owner_handle, const char *signal, const char *method);
-	int (*disconnect_signal)(void *owner_handle, const char *signal, const char *method);
-	int (*connect_signal_to)(void *source_handle, const char *signal, void *target_handle, const char *method);
+	int (*emit_signal)(uint64_t owner_handle, const char *signal, const CppScriptVariant *args, int argc);
+	int (*connect_signal)(uint64_t owner_handle, const char *signal, const char *method);
+	int (*disconnect_signal)(uint64_t owner_handle, const char *signal, const char *method);
+	int (*connect_signal_to)(uint64_t source_handle, const char *signal, uint64_t target_handle, const char *method);
 
-	void *(*get_node)(void *owner_handle, const char *path);
-	void *(*get_parent)(void *owner_handle);
+	uint64_t (*get_node)(uint64_t owner_handle, const char *path);
+	uint64_t (*get_parent)(uint64_t owner_handle);
 
-	int (*is_instance_of)(void *object_handle, const char *class_name);
-	const char *(*get_class_name)(void *object_handle);
-	int64_t (*get_instance_id)(void *object_handle);
+	int (*is_instance_of)(uint64_t object_handle, const char *class_name);
+	const char *(*get_class_name)(uint64_t object_handle);
+	uint64_t (*get_instance_id)(uint64_t object_handle);
 
 	// Debugger call stack notifications. Compiled script libraries push a frame
 	// around method/hook execution and pop it when returning.
-	void (*push_stack_frame)(const char *function, const char *source, int line, void *owner_handle);
+	void (*push_stack_frame)(const char *function, const char *source, int line, uint64_t owner_handle);
 	void (*pop_stack_frame)(void);
 
 	// Request a debugger break at the current script location.
@@ -110,7 +110,7 @@ typedef struct CppScriptLibrary {
 	uint32_t abi_version;
 	const char *(*get_metadata_json)(void);
 	void (*set_api)(const CppScriptAPI *api);
-	void *(*create_instance)(void *owner_handle);
+	void *(*create_instance)(uint64_t owner_handle);
 	void (*destroy_instance)(void *instance);
 	int (*call_method)(void *instance, const char *method, const CppScriptVariant *args, int argc, CppScriptVariant *ret);
 	int (*get_property)(void *instance, const char *property, CppScriptVariant *value);

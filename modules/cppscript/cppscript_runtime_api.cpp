@@ -56,7 +56,7 @@ struct DebugFrame {
 	String function;
 	String source;
 	int line = 0;
-	Object *owner = nullptr;
+	uint64_t owner = 0;
 	uint64_t start_us = 0;
 	uint64_t child_us = 0;
 };
@@ -88,8 +88,12 @@ void profiling_add(const std::string &p_key, uint64_t p_total, uint64_t p_self) 
 	frame.self_time += p_self;
 }
 
-inline Object *from_handle(void *p_handle) {
-	return static_cast<Object *>(p_handle);
+inline Object *from_handle(uint64_t p_handle) {
+	return p_handle != 0 ? ObjectDB::get_instance(ObjectID(p_handle)) : nullptr;
+}
+
+inline uint64_t to_handle(Object *p_object) {
+	return p_object ? (uint64_t)p_object->get_instance_id() : 0;
 }
 
 inline const char *store_engine_string(const String &p_string) {
@@ -131,7 +135,7 @@ void api_printerr(const char *p_message) {
 	print_error(String::utf8(p_message ? p_message : ""));
 }
 
-int api_call_method(void *p_owner_handle, const char *p_method, const CppScriptVariant *p_args, int p_argc, CppScriptVariant *p_ret) {
+int api_call_method(uint64_t p_owner_handle, const char *p_method, const CppScriptVariant *p_args, int p_argc, CppScriptVariant *p_ret) {
 	Object *owner = from_handle(p_owner_handle);
 	if (!owner || !p_method) {
 		return CPPSCRIPT_CALL_INVALID_ARGS;
@@ -167,7 +171,7 @@ int api_call_method(void *p_owner_handle, const char *p_method, const CppScriptV
 	}
 }
 
-int api_get_property(void *p_owner_handle, const char *p_property, CppScriptVariant *p_value) {
+int api_get_property(uint64_t p_owner_handle, const char *p_property, CppScriptVariant *p_value) {
 	Object *owner = from_handle(p_owner_handle);
 	if (!owner || !p_property) {
 		return CPPSCRIPT_CALL_INVALID_ARGS;
@@ -183,7 +187,7 @@ int api_get_property(void *p_owner_handle, const char *p_property, CppScriptVari
 	return CPPSCRIPT_CALL_OK;
 }
 
-int api_set_property(void *p_owner_handle, const char *p_property, const CppScriptVariant *p_value) {
+int api_set_property(uint64_t p_owner_handle, const char *p_property, const CppScriptVariant *p_value) {
 	Object *owner = from_handle(p_owner_handle);
 	if (!owner || !p_property || !p_value) {
 		return CPPSCRIPT_CALL_INVALID_ARGS;
@@ -193,12 +197,12 @@ int api_set_property(void *p_owner_handle, const char *p_property, const CppScri
 	return valid ? CPPSCRIPT_CALL_OK : CPPSCRIPT_CALL_NOT_FOUND;
 }
 
-int api_has_method(void *p_owner_handle, const char *p_method) {
+int api_has_method(uint64_t p_owner_handle, const char *p_method) {
 	Object *owner = from_handle(p_owner_handle);
 	return owner && p_method && owner->has_method(StringName(p_method)) ? 1 : 0;
 }
 
-int api_has_property(void *p_owner_handle, const char *p_property) {
+int api_has_property(uint64_t p_owner_handle, const char *p_property) {
 	Object *owner = from_handle(p_owner_handle);
 	if (!owner || !p_property) {
 		return 0;
@@ -208,7 +212,7 @@ int api_has_property(void *p_owner_handle, const char *p_property) {
 	return valid ? 1 : 0;
 }
 
-int api_emit_signal(void *p_owner_handle, const char *p_signal, const CppScriptVariant *p_args, int p_argc) {
+int api_emit_signal(uint64_t p_owner_handle, const char *p_signal, const CppScriptVariant *p_args, int p_argc) {
 	Object *owner = from_handle(p_owner_handle);
 	if (!owner || !p_signal) {
 		return CPPSCRIPT_CALL_INVALID_ARGS;
@@ -227,7 +231,7 @@ int api_emit_signal(void *p_owner_handle, const char *p_signal, const CppScriptV
 	return err == OK ? CPPSCRIPT_CALL_OK : CPPSCRIPT_CALL_ERROR;
 }
 
-int api_connect_signal(void *p_owner_handle, const char *p_signal, const char *p_method) {
+int api_connect_signal(uint64_t p_owner_handle, const char *p_signal, const char *p_method) {
 	Object *owner = from_handle(p_owner_handle);
 	if (!owner || !p_signal || !p_method) {
 		return CPPSCRIPT_CALL_INVALID_ARGS;
@@ -236,7 +240,7 @@ int api_connect_signal(void *p_owner_handle, const char *p_signal, const char *p
 	return err == OK ? CPPSCRIPT_CALL_OK : CPPSCRIPT_CALL_ERROR;
 }
 
-int api_disconnect_signal(void *p_owner_handle, const char *p_signal, const char *p_method) {
+int api_disconnect_signal(uint64_t p_owner_handle, const char *p_signal, const char *p_method) {
 	Object *owner = from_handle(p_owner_handle);
 	if (!owner || !p_signal || !p_method) {
 		return CPPSCRIPT_CALL_INVALID_ARGS;
@@ -245,7 +249,7 @@ int api_disconnect_signal(void *p_owner_handle, const char *p_signal, const char
 	return CPPSCRIPT_CALL_OK;
 }
 
-int api_connect_signal_to(void *p_source_handle, const char *p_signal, void *p_target_handle, const char *p_method) {
+int api_connect_signal_to(uint64_t p_source_handle, const char *p_signal, uint64_t p_target_handle, const char *p_method) {
 	Object *source = from_handle(p_source_handle);
 	Object *target = from_handle(p_target_handle);
 	if (!source || !target || !p_signal || !p_method) {
@@ -255,25 +259,25 @@ int api_connect_signal_to(void *p_source_handle, const char *p_signal, void *p_t
 	return err == OK ? CPPSCRIPT_CALL_OK : CPPSCRIPT_CALL_ERROR;
 }
 
-void *api_get_node(void *p_owner_handle, const char *p_path) {
+uint64_t api_get_node(uint64_t p_owner_handle, const char *p_path) {
 	Node *node = Object::cast_to<Node>(from_handle(p_owner_handle));
 	if (!node || !p_path) {
-		return nullptr;
+		return 0;
 	}
-	return node->get_node_or_null(NodePath(String::utf8(p_path)));
+	return to_handle(node->get_node_or_null(NodePath(String::utf8(p_path))));
 }
 
-void *api_get_parent(void *p_owner_handle) {
+uint64_t api_get_parent(uint64_t p_owner_handle) {
 	Node *node = Object::cast_to<Node>(from_handle(p_owner_handle));
-	return node ? node->get_parent() : nullptr;
+	return node ? to_handle(node->get_parent()) : 0;
 }
 
-int api_is_instance_of(void *p_object_handle, const char *p_class_name) {
+int api_is_instance_of(uint64_t p_object_handle, const char *p_class_name) {
 	Object *object = from_handle(p_object_handle);
 	return object && p_class_name && object->is_class(StringName(p_class_name)) ? 1 : 0;
 }
 
-const char *api_get_class_name(void *p_object_handle) {
+const char *api_get_class_name(uint64_t p_object_handle) {
 	Object *object = from_handle(p_object_handle);
 	if (!object) {
 		return store_engine_string(String());
@@ -281,17 +285,17 @@ const char *api_get_class_name(void *p_object_handle) {
 	return store_engine_string(object->get_class());
 }
 
-int64_t api_get_instance_id(void *p_object_handle) {
+uint64_t api_get_instance_id(uint64_t p_object_handle) {
 	Object *object = from_handle(p_object_handle);
-	return object ? (int64_t)object->get_instance_id() : 0;
+	return object ? (uint64_t)object->get_instance_id() : 0;
 }
 
-void api_push_stack_frame(const char *p_function, const char *p_source, int p_line, void *p_owner_handle) {
+void api_push_stack_frame(const char *p_function, const char *p_source, int p_line, uint64_t p_owner_handle) {
 	DebugFrame frame;
 	frame.function = String::utf8(p_function ? p_function : "");
 	frame.source = String::utf8(p_source ? p_source : "");
 	frame.line = p_line;
-	frame.owner = from_handle(p_owner_handle);
+	frame.owner = p_owner_handle;
 	if (profiling_enabled.load(std::memory_order_relaxed)) {
 		frame.start_us = OS::get_singleton()->get_ticks_usec();
 	}
@@ -422,7 +426,7 @@ void cppscript_variant_to_c(const Variant &p_variant, CppScriptVariant *r_varian
 		}
 		case Variant::OBJECT: {
 			Object *object = p_variant;
-			r_variant->object_handle = object;
+			r_variant->object_handle = to_handle(object);
 			break;
 		}
 		default:
@@ -431,7 +435,7 @@ void cppscript_variant_to_c(const Variant &p_variant, CppScriptVariant *r_varian
 	}
 }
 
-void cppscript_debug_push_frame(const char *p_function, const char *p_source, int p_line, void *p_owner_handle) {
+void cppscript_debug_push_frame(const char *p_function, const char *p_source, int p_line, uint64_t p_owner_handle) {
 	api_push_stack_frame(p_function, p_source, p_line, p_owner_handle);
 }
 
@@ -465,9 +469,9 @@ int cppscript_debug_get_stack_line(int p_level) {
 	return frame ? frame->line : 0;
 }
 
-void *cppscript_debug_get_stack_owner(int p_level) {
+Object *cppscript_debug_get_stack_owner(int p_level) {
 	const DebugFrame *frame = get_debug_frame(p_level);
-	return frame ? frame->owner : nullptr;
+	return frame ? from_handle(frame->owner) : nullptr;
 }
 
 void cppscript_debug_set_error(const String &p_error) {

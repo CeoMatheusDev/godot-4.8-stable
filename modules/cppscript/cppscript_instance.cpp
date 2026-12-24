@@ -41,7 +41,7 @@ CppScriptInstance::CppScriptInstance(Ref<CppScript> p_script, Object *p_owner, R
 	if (library.is_valid()) {
 		const CppScriptLibrary *lib = library->get_library();
 		if (lib && lib->create_instance) {
-			instance = lib->create_instance(owner);
+			instance = lib->create_instance(owner ? (uint64_t)owner->get_instance_id() : 0);
 		}
 	}
 }
@@ -296,7 +296,7 @@ void *CppScriptInstance::prepare_reload(const Ref<CppScriptCompiledLibrary> &p_l
 		}
 	}
 
-	void *new_instance = new_lib->create_instance(owner);
+	void *new_instance = new_lib->create_instance(owner ? (uint64_t)owner->get_instance_id() : 0);
 	if (!new_instance) {
 		return nullptr;
 	}

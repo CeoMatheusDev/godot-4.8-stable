@@ -292,7 +292,7 @@ void CppScript::_rebuild_default_values() {
 	if (!lib || !lib->create_instance || !lib->get_property || !lib->destroy_instance) {
 		return;
 	}
-	void *temp = lib->create_instance(nullptr);
+	void *temp = lib->create_instance(0);
 	if (!temp) {
 		return;
 	}

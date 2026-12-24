@@ -36,13 +36,20 @@ class Player : public godot::Node {
 
 public:
 	int speed = 42;
+	godot::Node *cached_child = nullptr;
 	int multiply(int n) { return speed * n + SCRIPT_OFFSET; }
 	int request_reload() { return (int)get_parent()->call("request_reload").as_int(); }
 	void hold_call() { get_parent()->call("hold_call"); }
+	void cache_child() { cached_child = get_node("Temporary"); }
+	bool cached_child_is_valid() const { return cached_child && cached_child->is_valid(); }
+	godot::String cached_child_name() const { return cached_child ? cached_child->get_name() : godot::String(); }
 	CPPSCRIPT_EXPORT_PROPERTY(speed)
 	CPPSCRIPT_EXPORT_METHOD(multiply)
 	CPPSCRIPT_EXPORT_METHOD(request_reload)
 	CPPSCRIPT_EXPORT_METHOD(hold_call)
+	CPPSCRIPT_EXPORT_METHOD(cache_child)
+	CPPSCRIPT_EXPORT_METHOD(cached_child_is_valid)
+	CPPSCRIPT_EXPORT_METHOD(cached_child_name)
 	CPPSCRIPT_EXPORT_SIGNAL(changed)
 };
 

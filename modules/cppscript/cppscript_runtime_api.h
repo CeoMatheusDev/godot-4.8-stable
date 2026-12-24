@@ -35,6 +35,8 @@
 #include "core/string/string_name.h"
 #include "core/string/ustring.h"
 
+class Object;
+
 // Returns the process-wide C ABI used by compiled C++ script libraries.
 const CppScriptAPI *cppscript_get_runtime_api();
 
@@ -44,13 +46,13 @@ Variant cppscript_variant_from_c(const CppScriptVariant &p_variant);
 void cppscript_variant_to_c(const Variant &p_variant, CppScriptVariant *r_variant);
 
 // Debugger support for the active C++ script call stack.
-void cppscript_debug_push_frame(const char *p_function, const char *p_source, int p_line, void *p_owner_handle);
+void cppscript_debug_push_frame(const char *p_function, const char *p_source, int p_line, uint64_t p_owner_handle);
 void cppscript_debug_pop_frame();
 int cppscript_debug_get_stack_count();
 String cppscript_debug_get_stack_function(int p_level);
 String cppscript_debug_get_stack_source(int p_level);
 int cppscript_debug_get_stack_line(int p_level);
-void *cppscript_debug_get_stack_owner(int p_level);
+Object *cppscript_debug_get_stack_owner(int p_level);
 void cppscript_debug_set_error(const String &p_error);
 String cppscript_debug_get_error();
 void cppscript_debug_break(const String &p_error);
