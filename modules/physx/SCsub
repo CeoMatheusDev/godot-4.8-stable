@@ -1,4 +1,7 @@
 #!/usr/bin/env python
+import os
+import shutil
+
 from misc.utility.scons_hints import *
 
 Import("env")
@@ -8,14 +11,15 @@ env_physx = env_modules.Clone()
 
 # PhysX SDK (thirdparty/physx/physx, SDK 5.13) is built from source, mirroring
 # NVIDIA's own Linux CMake configuration (source/compiler/cmake/linux):
-# static libs, no CUDA/GPU projects (those need nvcc; see physx_globals.cpp),
-# but WITH the PVD runtime built in.
+# static libs, no CUDA/GPU projects unless physx_gpu=yes (needs nvcc),
+# but WITH the PVD and OmniPVD runtimes built in.
 physx_dir = "#thirdparty/physx/physx/"
 
 env_physx.Prepend(CPPPATH=["#thirdparty/physx/physx/include"])
+# Module code includes OmniPVD stream headers from the pvdruntime.
+env_physx.Append(CPPPATH=["#thirdparty/physx/physx/pvdruntime/include"])
 env_physx.Append(
     CPPDEFINES=[
-        "DISABLE_CUDA_PHYSX",
         # The vendored SDK is missing the vehicle steering submodule
         # (include/vehicle/steering/ and its .cpp), which its own public
         # headers include, so the Vehicle API cannot compile yet. Adding the
@@ -23,19 +27,26 @@ env_physx.Append(
         "PX_PHYSICS_NO_VEHICLE_API",
         "PX_PHYSX_STATIC_LIB",
         "PX_SUPPORT_PVD=1",
-        "PX_SUPPORT_OMNI_PVD=0",
+        "PX_SUPPORT_OMNI_PVD=1",
         "PX_PUBLIC_RELEASE=0",
     ]
 )
+# GPU dynamics is opt-in (physx_gpu=yes, needs nvcc): the default CPU build
+# defines DISABLE_CUDA_PHYSX so the core never references the CUDA symbols.
+if env.get("physx_gpu"):
+    env_physx.Append(CPPDEFINES=["PX_PHYSX_GPU_STATIC"])
+else:
+    env_physx.Append(CPPDEFINES=["DISABLE_CUDA_PHYSX"])
+
 if env.dev_build:
     env_physx.Append(CPPDEFINES=["PX_DEBUG=1", "PX_CHECKED=1"])
 else:
     env_physx.Append(CPPDEFINES=["NDEBUG"])
 
 # Thirdparty source files (extracted from PhysX's CMakeLists for Linux).
-# The CPU simulation core plus the PVD runtime are built. The CUDA/GPU sources
-# stay out (.cu files requiring nvcc and a CUDA context manager), and so does
-# the Vehicle SDK: the vendored copy is incomplete (missing steering module).
+# The CPU simulation core plus the PVD and OmniPVD runtimes are built. The
+# Vehicle SDK stays out: the vendored copy is incomplete (missing steering
+# module). GPU sources are appended below when physx_gpu=yes.
 thirdparty_sources = [
     "source/common/src/CmCollection.cpp",
     "source/common/src/CmPtrTable.cpp",
@@ -504,7 +515,86 @@ thirdparty_sources += [
     "source/pvd/src/PxPvdObjectRegistrar.cpp",
     "source/pvd/src/PxPvdProfileZoneClient.cpp",
     "source/pvd/src/PxPvdUserRenderer.cpp",
+    # OmniPVD core sampler (inside the PhysX core) plus the pvdruntime
+    # stream/writer implementation used to capture recordings to a file.
+    "source/physx/src/omnipvd/NpOmniPvd.cpp",
+    "source/physx/src/omnipvd/NpOmniPvdMetaData.cpp",
+    "source/physx/src/omnipvd/NpOmniPvdRegistrationData.cpp",
+    "source/physx/src/omnipvd/NpOmniPvdSimulationControllerCallbacks.cpp",
+    "source/physx/src/omnipvd/OmniPvdChunkAlloc.cpp",
+    "source/physx/src/omnipvd/OmniPvdPxSampler.cpp",
+    "pvdruntime/src/OmniPvdFileReadStreamImpl.cpp",
+    "pvdruntime/src/OmniPvdFileWriteStreamImpl.cpp",
+    "pvdruntime/src/OmniPvdHelpers.cpp",
+    "pvdruntime/src/OmniPvdLibraryFunctionsImpl.cpp",
+    "pvdruntime/src/OmniPvdLog.cpp",
+    "pvdruntime/src/OmniPvdMemoryReadStreamImpl.cpp",
+    "pvdruntime/src/OmniPvdMemoryStreamImpl.cpp",
+    "pvdruntime/src/OmniPvdMemoryWriteStreamImpl.cpp",
+    "pvdruntime/src/OmniPvdReaderImpl.cpp",
+    "pvdruntime/src/OmniPvdSocket.cpp",
+    "pvdruntime/src/OmniPvdSocketReadStreamImpl.cpp",
+    "pvdruntime/src/OmniPvdSocketWriteStreamImpl.cpp",
+    "pvdruntime/src/OmniPvdWriterImpl.cpp",
 ]
+
+# Opt-in CUDA/GPU host sources (physx_gpu=yes), extracted from PhysX's own
+# source/compiler/cmakegpu CMake lists. Requires the CUDA toolkit (nvcc).
+if env.get("physx_gpu"):
+    thirdparty_sources += [
+        "source/cudamanager/src/CudaContextManager.cpp",
+        "source/cudamanager/src/CudaKernelWrangler.cpp",
+        "source/gpuarticulation/src/PxgArticulationCore.cpp",
+        "source/gpubroadphase/src/PxgAABBManager.cpp",
+        "source/gpubroadphase/src/PxgBroadPhase.cpp",
+        "source/gpubroadphase/src/PxgCudaBroadPhaseSap.cpp",
+        "source/gpucommon/src/PxgCommon.cpp",
+        "source/gpucommon/src/PxgCopyManager.cpp",
+        "source/gpucommon/src/PxgCudaBuffer.cpp",
+        "source/gpucommon/src/PxgCudaMemoryAllocator.cpp",
+        "source/gpucommon/src/PxgHeapMemoryAllocator.cpp",
+        "source/gpucommon/src/PxgKernelWrangler.cpp",
+        "source/gpucommon/src/PxgMemoryManager.cpp",
+        "source/gpunarrowphase/src/PxgGeometryManager.cpp",
+        "source/gpunarrowphase/src/PxgNarrowphase.cpp",
+        "source/gpunarrowphase/src/PxgNarrowphaseCore.cpp",
+        "source/gpunarrowphase/src/PxgNphaseImplementationContext.cpp",
+        "source/gpunarrowphase/src/PxgShapeManager.cpp",
+        "source/gpusimulationcontroller/src/PxgAlgorithms.cpp",
+        "source/gpusimulationcontroller/src/PxgAnisotropy.cpp",
+        "source/gpusimulationcontroller/src/PxgArrayConverter.cpp",
+        "source/gpusimulationcontroller/src/PxgAttachmentManager.cpp",
+        "source/gpusimulationcontroller/src/PxgBodySimManager.cpp",
+        "source/gpusimulationcontroller/src/PxgDeformableFilterManager.cpp",
+        "source/gpusimulationcontroller/src/PxgDeformableSkinning.cpp",
+        "source/gpusimulationcontroller/src/PxgFEMCloth.cpp",
+        "source/gpusimulationcontroller/src/PxgFEMClothCore.cpp",
+        "source/gpusimulationcontroller/src/PxgFEMCore.cpp",
+        "source/gpusimulationcontroller/src/PxgIsosurfaceExtraction.cpp",
+        "source/gpusimulationcontroller/src/PxgJointManager.cpp",
+        "source/gpusimulationcontroller/src/PxgNonRigidCoreCommon.cpp",
+        "source/gpusimulationcontroller/src/PxgPBDParticleSystemCore.cpp",
+        "source/gpusimulationcontroller/src/PxgParticleNeighborhood.cpp",
+        "source/gpusimulationcontroller/src/PxgParticleSystemCore.cpp",
+        "source/gpusimulationcontroller/src/PxgRadixSortCore.cpp",
+        "source/gpusimulationcontroller/src/PxgSDFBuilder.cpp",
+        "source/gpusimulationcontroller/src/PxgShapeSimManager.cpp",
+        "source/gpusimulationcontroller/src/PxgSimulationController.cpp",
+        "source/gpusimulationcontroller/src/PxgSimulationCore.cpp",
+        "source/gpusimulationcontroller/src/PxgSmoothing.cpp",
+        "source/gpusimulationcontroller/src/PxgSoftBody.cpp",
+        "source/gpusimulationcontroller/src/PxgSoftBodyCore.cpp",
+        "source/gpusimulationcontroller/src/PxgSparseGridStandalone.cpp",
+        "source/gpusolver/src/PxgConstraintPartition.cpp",
+        "source/gpusolver/src/PxgContext.cpp",
+        "source/gpusolver/src/PxgCudaSolverCore.cpp",
+        "source/gpusolver/src/PxgDynamicsContext.cpp",
+        "source/gpusolver/src/PxgSolver.cpp",
+        "source/gpusolver/src/PxgSolverCore.cpp",
+        "source/gpusolver/src/PxgTGSCudaSolverCore.cpp",
+        "source/gpusolver/src/PxgTGSDynamicsContext.cpp",
+        "source/physxgpu/src/PxgPhysXGpu.cpp",
+    ]
 thirdparty_sources = [physx_dir + file for file in thirdparty_sources]
 
 physx_include_dirs = [
@@ -554,6 +644,27 @@ physx_include_dirs = [
     "#thirdparty/physx/physx/source/task/src",
 ]
 
+if env.get("physx_gpu"):
+    physx_include_dirs += [
+        "#thirdparty/physx/physx/source/physx/src/opensource/cudamanager/include",
+        "#thirdparty/physx/physx/source/cudamanager/include",
+        "#thirdparty/physx/physx/source/cudamanager/src",
+        "#thirdparty/physx/physx/source/gpuarticulation/include",
+        "#thirdparty/physx/physx/source/gpuarticulation/src",
+        "#thirdparty/physx/physx/source/gpubroadphase/include",
+        "#thirdparty/physx/physx/source/gpubroadphase/src",
+        "#thirdparty/physx/physx/source/gpucommon/include",
+        "#thirdparty/physx/physx/source/gpucommon/src",
+        "#thirdparty/physx/physx/source/gpunarrowphase/include",
+        "#thirdparty/physx/physx/source/gpunarrowphase/src",
+        "#thirdparty/physx/physx/source/gpusimulationcontroller/include",
+        "#thirdparty/physx/physx/source/gpusimulationcontroller/src",
+        "#thirdparty/physx/physx/source/gpusolver/include",
+        "#thirdparty/physx/physx/source/gpusolver/src",
+        "#thirdparty/physx/physx/source/physxgpu/include",
+        "#thirdparty/physx/physx/source/physxgpu/src",
+    ]
+
 env_thirdparty = env_physx.Clone()
 env_thirdparty.disable_warnings()
 env_thirdparty.Prepend(CPPPATH=physx_include_dirs)
@@ -593,6 +704,107 @@ if (
 thirdparty_obj = []
 env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
 env.modules_sources += thirdparty_obj
+
+# CUDA kernels (physx_gpu=yes): compiled with nvcc. The file list is extracted
+# from PhysX's source/compiler/cmakegpu CMake lists, like the host sources.
+if env.get("physx_gpu"):
+    nvcc_path = shutil.which("nvcc")
+    if nvcc_path is None and os.environ.get("CUDA_PATH"):
+        candidate = os.path.join(os.environ["CUDA_PATH"], "bin", "nvcc")
+        nvcc_path = candidate if os.path.isfile(candidate) else None
+    if nvcc_path is None:
+        print("ERROR: physx_gpu=yes requires the CUDA toolkit (nvcc on PATH or CUDA_PATH set).")
+        Exit(255)
+    if os.environ.get("CUDA_PATH"):
+        env_thirdparty.Append(CPPPATH=[os.path.join(os.environ["CUDA_PATH"], "include")])
+    nvcc_includes = " ".join("-I" + path.lstrip("#") for path in physx_include_dirs)
+    nvcc_host_flags = "" if env.msvc else "--compiler-options=-fPIC"
+    env_thirdparty.Append(
+        BUILDERS={
+            "NVCC": Builder(
+                action=(
+                    nvcc_path
+                    + " -std=c++14 -O2 -use_fast_math -ftz=true -prec-div=false -prec-sqrt=false"
+                    + " -arch=" + env["physx_cuda_arch"]
+                    + " " + nvcc_host_flags
+                    + " -DPX_PHYSX_STATIC_LIB -DPX_PHYSX_GPU_STATIC"
+                    + " " + nvcc_includes
+                    + " -c $SOURCE -o $TARGET"
+                ),
+                suffix=env["OBJSUFFIX"],
+                src_suffix=".cu",
+            )
+        }
+    )
+    gpu_cu_sources = [
+        "source/gpuarticulation/src/CUDA/articulationDirectGpuApi.cu",
+        "source/gpuarticulation/src/CUDA/forwardDynamic2.cu",
+        "source/gpuarticulation/src/CUDA/internalConstraints2.cu",
+        "source/gpuarticulation/src/CUDA/inverseDynamic.cu",
+        "source/gpubroadphase/src/CUDA/aggregate.cu",
+        "source/gpubroadphase/src/CUDA/broadphase.cu",
+        "source/gpucommon/src/CUDA/MemCopyBalanced.cu",
+        "source/gpucommon/src/CUDA/radixSortImpl.cu",
+        "source/gpucommon/src/CUDA/utility.cu",
+        "source/gpunarrowphase/src/CUDA/compressOutputContacts.cu",
+        "source/gpunarrowphase/src/CUDA/convexCoreCollision.cu",
+        "source/gpunarrowphase/src/CUDA/convexHFMidphase.cu",
+        "source/gpunarrowphase/src/CUDA/convexHeightfield.cu",
+        "source/gpunarrowphase/src/CUDA/convexMesh.cu",
+        "source/gpunarrowphase/src/CUDA/convexMeshCorrelate.cu",
+        "source/gpunarrowphase/src/CUDA/convexMeshMidphase.cu",
+        "source/gpunarrowphase/src/CUDA/convexMeshOutput.cu",
+        "source/gpunarrowphase/src/CUDA/convexMeshPostProcess.cu",
+        "source/gpunarrowphase/src/CUDA/cudaBox.cu",
+        "source/gpunarrowphase/src/CUDA/cudaGJKEPA.cu",
+        "source/gpunarrowphase/src/CUDA/cudaParticleSystem.cu",
+        "source/gpunarrowphase/src/CUDA/cudaSphere.cu",
+        "source/gpunarrowphase/src/CUDA/femClothClothMidPhase.cu",
+        "source/gpunarrowphase/src/CUDA/femClothHFMidPhase.cu",
+        "source/gpunarrowphase/src/CUDA/femClothMidPhase.cu",
+        "source/gpunarrowphase/src/CUDA/femClothPrimitives.cu",
+        "source/gpunarrowphase/src/CUDA/pairManagement.cu",
+        "source/gpunarrowphase/src/CUDA/particleSystemHFMidPhaseCG.cu",
+        "source/gpunarrowphase/src/CUDA/particleSystemMeshMidphase.cu",
+        "source/gpunarrowphase/src/CUDA/softbodyHFMidPhase.cu",
+        "source/gpunarrowphase/src/CUDA/softbodyMidPhase.cu",
+        "source/gpunarrowphase/src/CUDA/softbodyPrimitives.cu",
+        "source/gpunarrowphase/src/CUDA/softbodySoftbodyMidPhase.cu",
+        "source/gpunarrowphase/src/CUDA/trimeshCollision.cu",
+        "source/gpusimulationcontroller/src/CUDA/FEMCloth.cu",
+        "source/gpusimulationcontroller/src/CUDA/FEMClothConstraintPrep.cu",
+        "source/gpusimulationcontroller/src/CUDA/FEMClothExternalSolve.cu",
+        "source/gpusimulationcontroller/src/CUDA/SDFConstruction.cu",
+        "source/gpusimulationcontroller/src/CUDA/algorithms.cu",
+        "source/gpusimulationcontroller/src/CUDA/anisotropy.cu",
+        "source/gpusimulationcontroller/src/CUDA/diffuseParticles.cu",
+        "source/gpusimulationcontroller/src/CUDA/isosurfaceExtraction.cu",
+        "source/gpusimulationcontroller/src/CUDA/particlesystem.cu",
+        "source/gpusimulationcontroller/src/CUDA/rigidDeltaAccum.cu",
+        "source/gpusimulationcontroller/src/CUDA/softBody.cu",
+        "source/gpusimulationcontroller/src/CUDA/softBodyGM.cu",
+        "source/gpusimulationcontroller/src/CUDA/sparseGridStandalone.cu",
+        "source/gpusimulationcontroller/src/CUDA/updateBodiesAndShapes.cu",
+        "source/gpusimulationcontroller/src/CUDA/updateTransformAndBoundArray.cu",
+        "source/gpusolver/src/CUDA/accumulateThresholdStream.cu",
+        "source/gpusolver/src/CUDA/artiConstraintPrep2.cu",
+        "source/gpusolver/src/CUDA/constraintBlockPrePrep.cu",
+        "source/gpusolver/src/CUDA/constraintBlockPrep.cu",
+        "source/gpusolver/src/CUDA/constraintBlockPrepTGS.cu",
+        "source/gpusolver/src/CUDA/integration.cu",
+        "source/gpusolver/src/CUDA/integrationTGS.cu",
+        "source/gpusolver/src/CUDA/preIntegration.cu",
+        "source/gpusolver/src/CUDA/preIntegrationTGS.cu",
+        "source/gpusolver/src/CUDA/solver.cu",
+        "source/gpusolver/src/CUDA/solverMultiBlock.cu",
+        "source/gpusolver/src/CUDA/solverMultiBlockTGS.cu",
+    ]
+    # One target per kernel source (a single Builder call with a source list
+    # would only build the first file), placed in bin/obj like other objects.
+    for file in gpu_cu_sources:
+        cuda_obj = "#bin/obj/" + physx_dir.lstrip("#") + file[: -len(".cu")] + env["OBJSUFFIX"]
+        env.modules_sources += env_thirdparty.NVCC(cuda_obj, physx_dir + file)
+    env_physx.Append(LIBS=["cudart", "cuda"])
 
 # Godot module files.
 module_obj = []

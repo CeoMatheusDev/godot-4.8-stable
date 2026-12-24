@@ -165,7 +165,7 @@ scons platform=ios target=template_release
 scons platform=web target=template_release  # Dummy 3D fallback (PhysX not built for web)
 ```
 
-- The PVD runtime is built (`PX_SUPPORT_PVD=1`) and connects to a PhysX Visual Debugger application when `physics/physx_3d/pvd_enable` is set. GPU/CUDA and OmniPVD sources stay out (`DISABLE_CUDA_PHYSX`, `PX_SUPPORT_OMNI_PVD=0`): enabling GPU dynamics logs a warning and falls back to the CPU. The Vehicle SDK also stays out — see Limitations.
+- The PVD (`PX_SUPPORT_PVD=1`) and OmniPVD (`PX_SUPPORT_OMNI_PVD=1`) runtimes are built in. GPU dynamics is opt-in: `scons physx_gpu=yes physx_cuda_arch=sm_70` compiles the CUDA kernels with nvcc (the `physx_gpu=yes` build needs the CUDA toolkit; SCons stops with a clear error when nvcc is missing). Without it, `enable_gpu_dynamics` logs a warning and falls back to the CPU. The Vehicle SDK also stays out — see Limitations.
 - `physics/physx_3d/dispatcher_threads` requires restart (dispatcher created at server init).
 
 ---
@@ -194,11 +194,13 @@ No code changes — select backend in `Project Settings → Physics → 3D → P
 | `physics/physx_3d/sleep_angular_threshold` | `0.0` | Angular velocity threshold for sleep. |
 | `physics/physx_3d/sleep_time_before_sleep` | `0.5` | Time before sleep. |
 | `physics/physx_3d/enable_soft_body_self_collision` | `true` | Enable self and inter-soft collisions (spatial-hash broadphase). |
-| `physics/physx_3d/enable_gpu_dynamics` | `false` | Requests GPU dynamics. Needs a CUDA build of PhysX (not compiled in): logs a warning and runs on the CPU. |
+| `physics/physx_3d/enable_gpu_dynamics` | `false` | Requests GPU dynamics. Requires a `physx_gpu=yes` build plus a CUDA-capable GPU/driver; otherwise logs a warning and runs on the CPU. |
 | `physics/physx_3d/pvd_enable` | `false` | Connect to the PhysX Visual Debugger (PVD) at startup. Requires the PVD application listening on `pvd_host:pvd_port`; takes effect on restart. |
 | `physics/physx_3d/pvd_host` | `127.0.0.1` | PVD host to connect to. |
 | `physics/physx_3d/pvd_port` | `5425` | PVD port (OmniPVD/PVD default). |
 | `physics/physx_3d/pvd_timeout_ms` | `100` | Connection timeout in milliseconds. |
+| `physics/physx_3d/omnipvd_enable` | `false` | Capture an OmniPVD recording (started at startup) to `omnipvd_file`. View with the OmniPVD viewer. |
+| `physics/physx_3d/omnipvd_file` | `user://physx_omnipvd.omni` | OmniPVD recording file path. |
 | `physics/3d/contact_max_separation` | `0.02` | → shape contact offset. |
 | `physics/3d/contact_max_allowed_penetration` | `0.0` | → negated rest offset. |
 
@@ -223,8 +225,8 @@ These are the gaps in this build. Each one is either a missing build or a missin
 
 | Area | Status |
 |------|--------|
-| GPU dynamics | Not available. The build has no CUDA context (`DISABLE_CUDA_PHYSX`). The setting falls back to the CPU with a warning. |
-| PVD / OmniPVD | PVD is built and connects to the PhysX Visual Debugger over a socket (`physics/physx_3d/pvd_*`, at startup). OmniPVD sampling is not built (`PX_SUPPORT_OMNI_PVD=0`). |
+| GPU dynamics | Opt-in build: `scons physx_gpu=yes physx_cuda_arch=sm_70` (requires the CUDA toolkit nvcc on PATH or `CUDA_PATH`). The default build is CPU-only (`DISABLE_CUDA_PHYSX`) and the setting falls back to the CPU with a warning. |
+| PVD / OmniPVD | Both built. PVD connects to the PhysX Visual Debugger over a socket (`physics/physx_3d/pvd_*`, at startup). OmniPVD captures a recording to a file (`physics/physx_3d/omnipvd_enable`, `omnipvd_file`) for the OmniPVD viewer. |
 | WebAssembly / Web export | PhysX is not compiled for web. The web target uses the Dummy 3D backend. |
 | Articulations | `PxArticulationReducedCoordinate` is not used. Godot's API has no articulation type to map it to. |
 | Native character controller | No `PxController` integration. `CharacterBody3D` uses `test_motion`. |
@@ -242,8 +244,9 @@ These are the gaps in this build. Each one is either a missing build or a missin
 - [x] GPU request falls back to CPU instead of silently breaking the scene.
 - [x] Debug monitors for active bodies and collision pairs.
 - [ ] Build PhysX for WebAssembly (single-threaded first).
-- [ ] Build the CUDA context and GPU dynamics path, with a runtime check and CPU fallback.
-- [x] Expose a PVD connection setting (`physics/physx_3d/pvd_*`). OmniPVD remains unbuilt.
+- [x] CUDA context and GPU dynamics path (`physx_gpu=yes` opt-in build) with runtime check and CPU fallback. Building it requires the CUDA toolkit, which this environment does not have.
+- [x] Expose a PVD connection setting (`physics/physx_3d/pvd_*`).
+- [x] OmniPVD file capture (`physics/physx_3d/omnipvd_*`).
 - [ ] Expose articulations through a Godot-side API.
 - [ ] Native `PxController` path for `CharacterBody3D`, behind a setting.
 - [x] Spatial hashing for soft-body self-collision.

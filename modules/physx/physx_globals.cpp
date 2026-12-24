@@ -30,13 +30,22 @@
 
 #include "physx_globals.h"
 
+#include "OmniPvdFileWriteStream.h"
+#include "OmniPvdLibraryFunctions.h"
+#include "OmniPvdWriter.h"
 #include "cooking/PxCooking.h"
 #include "extensions/PxExtensionsAPI.h"
+#include "omnipvd/PxOmniPvd.h"
 #include "pvd/PxPvd.h"
 #include "pvd/PxPvdTransport.h"
 
+#ifndef DISABLE_CUDA_PHYSX
+#include "gpu/PxGpu.h"
+#endif
+
 #include "physx_project_settings.h"
 
+#include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
 #include "core/string/print_string.h"
 #include "core/variant/variant.h"
@@ -47,6 +56,11 @@ static physx::PxFoundation *physx_foundation = nullptr;
 static physx::PxPhysics *physx_physics = nullptr;
 static physx::PxCookingParams *physx_cooking_params = nullptr;
 static physx::PxPvd *physx_pvd = nullptr;
+static physx::PxOmniPvd *physx_omni_pvd = nullptr;
+static OmniPvdFileWriteStream *physx_omni_stream = nullptr;
+#ifndef DISABLE_CUDA_PHYSX
+static physx::PxCudaContextManager *physx_cuda_ctx = nullptr;
+#endif
 
 bool physx_initialize() {
 	if (physx_foundation != nullptr) {
@@ -81,11 +95,43 @@ bool physx_initialize() {
 		}
 	}
 
-	physx_physics = PxCreatePhysics(PX_PHYSICS_VERSION, *physx_foundation, physx::PxTolerancesScale(), false, physx_pvd);
+	// Optional OmniPVD capture to a file, viewable in the OmniPVD viewer.
+	if (PhysXProjectSettings::omnipvd_enable) {
+		physx_omni_pvd = PxCreateOmniPvd(*physx_foundation);
+		OmniPvdWriter *omni_writer = physx_omni_pvd != nullptr ? physx_omni_pvd->getWriter() : nullptr;
+		physx_omni_stream = createOmniPvdFileWriteStream();
+		if (omni_writer != nullptr && physx_omni_stream != nullptr) {
+			const String omni_path = ProjectSettings::get_singleton()->globalize_path(PhysXProjectSettings::omnipvd_file);
+			physx_omni_stream->setFileName(omni_path.utf8().get_data());
+			if (physx_omni_stream->openStream()) {
+				omni_writer->setWriteStream(*physx_omni_stream);
+				print_line(vformat("PhysX: OmniPVD capturing to '%s'.", omni_path));
+			} else {
+				WARN_PRINT(vformat("PhysX: could not open OmniPVD output file '%s'. OmniPVD capture disabled.", omni_path));
+				destroyOmniPvdFileWriteStream(*physx_omni_stream);
+				physx_omni_stream = nullptr;
+			}
+		}
+		if (physx_omni_stream == nullptr && physx_omni_pvd != nullptr) {
+			physx_omni_pvd->release();
+			physx_omni_pvd = nullptr;
+		}
+	}
+
+	physx_physics = PxCreatePhysics(PX_PHYSICS_VERSION, *physx_foundation, physx::PxTolerancesScale(), false, physx_pvd, physx_omni_pvd);
 	if (physx_physics == nullptr) {
 		if (physx_pvd != nullptr) {
 			physx_pvd->release();
 			physx_pvd = nullptr;
+		}
+		if (physx_omni_pvd != nullptr) {
+			physx_omni_pvd->release();
+			physx_omni_pvd = nullptr;
+		}
+		if (physx_omni_stream != nullptr) {
+			physx_omni_stream->closeStream();
+			destroyOmniPvdFileWriteStream(*physx_omni_stream);
+			physx_omni_stream = nullptr;
 		}
 		physx_foundation->release();
 		physx_foundation = nullptr;
@@ -96,6 +142,21 @@ bool physx_initialize() {
 		// Registers joint/actor metadata so PVD can serialize them.
 		PxInitExtensions(*physx_physics, physx_pvd);
 	}
+
+	if (physx_omni_pvd != nullptr && !physx_omni_pvd->startSampling()) {
+		WARN_PRINT("PhysX: OmniPVD sampling could not be started. Capture disabled.");
+	}
+
+#ifndef DISABLE_CUDA_PHYSX
+	// GPU dynamics (physx_gpu=yes builds): one shared CUDA context for all scenes.
+	if (PhysXProjectSettings::enable_gpu_dynamics) {
+		physx::PxCudaContextManagerDesc cuda_desc;
+		physx_cuda_ctx = PxCreateCudaContextManager(*physx_foundation, cuda_desc);
+		if (physx_cuda_ctx == nullptr) {
+			WARN_PRINT("PhysX: CUDA context manager could not be created. GPU dynamics unavailable, falling back to CPU.");
+		}
+	}
+#endif
 
 	physx_cooking_params = memnew(physx::PxCookingParams(physx::PxTolerancesScale()));
 
@@ -126,6 +187,23 @@ void physx_deinitialize() {
 		}
 	}
 
+	if (physx_omni_pvd != nullptr) {
+		physx_omni_pvd->release();
+		physx_omni_pvd = nullptr;
+	}
+	if (physx_omni_stream != nullptr) {
+		// Closing finalizes the capture file.
+		physx_omni_stream->closeStream();
+		destroyOmniPvdFileWriteStream(*physx_omni_stream);
+		physx_omni_stream = nullptr;
+	}
+#ifndef DISABLE_CUDA_PHYSX
+	if (physx_cuda_ctx != nullptr) {
+		physx_cuda_ctx->release();
+		physx_cuda_ctx = nullptr;
+	}
+#endif
+
 	if (physx_foundation != nullptr) {
 		physx_foundation->release();
 		physx_foundation = nullptr;
@@ -146,4 +224,12 @@ const physx::PxCookingParams *physx_get_cooking_params() {
 
 physx::PxPvd *physx_get_pvd() {
 	return physx_pvd;
+}
+
+physx::PxCudaContextManager *physx_get_cuda_context_manager() {
+#ifndef DISABLE_CUDA_PHYSX
+	return physx_cuda_ctx;
+#else
+	return nullptr;
+#endif
 }

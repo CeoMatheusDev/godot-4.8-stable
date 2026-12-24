@@ -51,6 +51,7 @@
 namespace physx {
 class PxFoundation;
 class PxPhysics;
+class PxCudaContextManager;
 class PxPvd;
 struct PxCookingParams;
 } // namespace physx
@@ -109,3 +110,6 @@ const physx::PxCookingParams *physx_get_cooking_params();
 // Non-null only when physics/physx_3d/pvd_enable was set at startup and the
 // connection to the PhysX Visual Debugger application succeeded.
 physx::PxPvd *physx_get_pvd();
+// Non-null only in physx_gpu=yes builds when physics/physx_3d/enable_gpu_dynamics
+// was set at startup and a CUDA context could be created.
+physx::PxCudaContextManager *physx_get_cuda_context_manager();

@@ -11,3 +11,13 @@ def can_build(env, platform):
 
 def configure(env):
     pass
+
+
+def get_opts(platform):
+    from SCons.Variables import BoolVariable
+
+    return [
+        BoolVariable("physx_gpu", "Build PhysX with CUDA GPU dynamics (requires the CUDA toolkit nvcc)", False),
+        # Plain tuple: an untyped string option (SCons has no StringVariable).
+        ("physx_cuda_arch", "CUDA architecture for the PhysX GPU kernels (e.g. sm_70, sm_86)", "sm_70"),
+    ]
