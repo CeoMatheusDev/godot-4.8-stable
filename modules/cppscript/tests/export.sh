@@ -26,7 +26,7 @@ exclude_filter=""
 binary_format/architecture="x86_64"
 EOF
 export XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache"
-"$engine" --headless --editor --path "$work/project" --import > "$work/import.log" 2>&1
+"$engine" --headless --editor --path "$work/project" --import --quit > "$work/import.log" 2>&1
 "$engine" --headless --path "$work/project" --export-pack Linux "$work/game.pck" > "$work/export.log" 2>&1
 test -s "$work/game.pck"
 cd "$work"

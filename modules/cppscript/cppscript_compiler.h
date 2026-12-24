@@ -107,6 +107,9 @@ public:
 class CppScriptCompiler {
 public:
 	static CppScriptCompileResult compile(const String &p_source, const String &p_script_path, bool p_force = false);
+	static int clear_cache();
+	static void store_validation_result(const String &p_script_path, const String &p_source, const CppScriptCompileResult &p_result);
+	static bool get_validation_result(const String &p_script_path, const String &p_source, CppScriptCompileResult &r_result);
 	static String get_include_dir();
 	static String get_cache_dir();
 	static CppScriptMetadata parse_source_metadata(const String &p_source);

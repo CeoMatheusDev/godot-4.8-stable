@@ -39,8 +39,51 @@
 #include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
+#include "core/templates/hash_map.h"
 
 #include <cstring>
+
+namespace {
+
+Mutex compiler_mutex;
+Mutex loaded_libraries_mutex;
+HashMap<String, int> loaded_libraries;
+
+struct ValidationCacheEntry {
+	String source;
+	CppScriptCompileResult result;
+};
+
+Mutex validation_cache_mutex;
+HashMap<String, ValidationCacheEntry> validation_cache;
+
+void register_loaded_library(const String &p_path) {
+	MutexLock lock(loaded_libraries_mutex);
+	HashMap<String, int>::Iterator entry = loaded_libraries.find(p_path);
+	if (entry) {
+		entry->value++;
+	} else {
+		loaded_libraries.insert(p_path, 1);
+	}
+}
+
+void unregister_loaded_library(const String &p_path) {
+	MutexLock lock(loaded_libraries_mutex);
+	HashMap<String, int>::Iterator entry = loaded_libraries.find(p_path);
+	if (entry) {
+		entry->value--;
+		if (entry->value <= 0) {
+			loaded_libraries.erase(p_path);
+		}
+	}
+}
+
+bool is_library_loaded(const String &p_path) {
+	MutexLock lock(loaded_libraries_mutex);
+	return loaded_libraries.has(p_path);
+}
+
+} // namespace
 
 bool CppScriptMetadata::has_method(const String &p_name) const {
 	for (const CppScriptMethodMetadata &method : methods) {
@@ -275,6 +318,7 @@ bool CppScriptCompiledLibrary::_load(const String &p_path) {
 		library_path.clear();
 		return false;
 	}
+	register_loaded_library(library_path);
 	return true;
 }
 
@@ -295,6 +339,7 @@ CppScriptCompiledLibrary::~CppScriptCompiledLibrary() {
 		OS::get_singleton()->close_dynamic_library(library_handle);
 		library_handle = nullptr;
 		library = nullptr;
+		unregister_loaded_library(library_path);
 	}
 }
 
@@ -480,8 +525,7 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 
 	String manifest_path = cache_dir.path_join(hash + ".json");
 
-	static Mutex compile_mutex;
-	MutexLock compile_lock(compile_mutex);
+	MutexLock compile_lock(compiler_mutex);
 
 	if (!p_force && cached_library(manifest_path, result.output_path)) {
 		result.success = true;
@@ -628,4 +672,45 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 
 	result.success = true;
 	return result;
+}
+
+int CppScriptCompiler::clear_cache() {
+	String cache_dir = get_cache_dir();
+	if (cache_dir.is_empty()) {
+		return -1;
+	}
+	MutexLock compile_lock(compiler_mutex);
+	int removed = 0;
+	for (const String &file_name : DirAccess::get_files_at(cache_dir)) {
+		String file_path = cache_dir.path_join(file_name);
+		if (is_library_loaded(file_path)) {
+			continue;
+		}
+		if (DirAccess::remove_absolute(file_path) == OK) {
+			removed++;
+		}
+	}
+	{
+		MutexLock lock(validation_cache_mutex);
+		validation_cache.clear();
+	}
+	return removed;
+}
+
+void CppScriptCompiler::store_validation_result(const String &p_script_path, const String &p_source, const CppScriptCompileResult &p_result) {
+	ValidationCacheEntry entry;
+	entry.source = p_source;
+	entry.result = p_result;
+	MutexLock lock(validation_cache_mutex);
+	validation_cache.insert(p_script_path, entry);
+}
+
+bool CppScriptCompiler::get_validation_result(const String &p_script_path, const String &p_source, CppScriptCompileResult &r_result) {
+	MutexLock lock(validation_cache_mutex);
+	HashMap<String, ValidationCacheEntry>::ConstIterator entry = validation_cache.find(p_script_path);
+	if (!entry || entry->value.source != p_source) {
+		return false;
+	}
+	r_result = entry->value.result;
+	return true;
 }

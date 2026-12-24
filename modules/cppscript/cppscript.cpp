@@ -39,9 +39,15 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
+#include "core/object/callable_mp.h"
 #include "core/object/script_language.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
+
+#ifdef TOOLS_ENABLED
+#include "editor/script/script_editor_base.h"
+#include "editor/script/script_editor_plugin.h"
+#endif
 
 Variant::Type cppscript_variant_type_from_name(const String &p_type) {
 	String type = p_type.strip_edges();
@@ -130,12 +136,22 @@ CppScript::ExecutionGuard::~ExecutionGuard() {
 }
 
 CppScript::~CppScript() {
+#ifdef TOOLS_ENABLED
+	if (async_compile_thread.is_started()) {
+		async_compile_thread.wait_to_finish();
+	}
+#endif
 	if (CppScriptLanguage::get_singleton()) {
 		CppScriptLanguage::get_singleton()->unregister_script(this);
 	}
 }
 
 void CppScript::_bind_methods() {
+#ifdef TOOLS_ENABLED
+	ClassDB::bind_method(D_METHOD("_finish_async_compile"), &CppScript::_finish_async_compile);
+	ClassDB::bind_method(D_METHOD("compile_async"), &CppScript::compile_async);
+	ADD_SIGNAL(MethodInfo("compilation_finished", PropertyInfo(Variant::BOOL, "success")));
+#endif
 }
 
 Error CppScript::load_source_code(const String &p_path) {
@@ -145,6 +161,10 @@ Error CppScript::load_source_code(const String &p_path) {
 		return err != OK ? err : ERR_CANT_OPEN;
 	}
 	source_code = file->get_as_utf8_string();
+#ifdef TOOLS_ENABLED
+	MutexLock async_lock(async_compile_mutex);
+	source_generation++;
+#endif
 	return OK;
 }
 
@@ -273,6 +293,12 @@ void CppScript::set_source_code(const String &p_code) {
 		return;
 	}
 	source_code = p_code;
+#ifdef TOOLS_ENABLED
+	{
+		MutexLock async_lock(async_compile_mutex);
+		source_generation++;
+	}
+#endif
 	CppScriptMetadata parsed = CppScriptCompiler::parse_source_metadata(source_code);
 	if (parsed.valid && !valid) {
 		parsed.is_tool = parsed.is_tool || metadata.is_tool;
@@ -443,17 +469,143 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors) {
 
 void CppScript::update_exports() {
 #ifdef TOOLS_ENABLED
-	// The editor calls this after validating edits. Recompile from the current
-	// in-memory source so placeholders and live script instances pick up new
-	// exports without waiting for a disk reload. Errors are reported by the
-	// editor's validation pass, so avoid spamming the console here and keep the
-	// last valid runtime state on failure.
-	if (!source_code.is_empty()) {
-		_reload(true, false);
-	}
-	_update_placeholders();
+	compile_async();
 #endif
 }
+
+#ifdef TOOLS_ENABLED
+void CppScript::compile_async() {
+	if (source_code.is_empty()) {
+		_update_placeholders();
+		return;
+	}
+	String compile_source;
+	String compile_path;
+	uint64_t generation;
+	{
+		MutexLock lock(async_compile_mutex);
+		generation = source_generation;
+		compile_source = source_code;
+		compile_path = get_path();
+		if (requested_generation == generation && async_path == compile_path && async_source == compile_source &&
+				(async_compile_thread.is_started() || (result_generation == generation && async_result.success))) {
+			return;
+		}
+		requested_generation = generation;
+		async_source = compile_source;
+		async_path = compile_path;
+		if (async_compile_thread.is_started()) {
+			return;
+		}
+	}
+	_start_async_compile(compile_source, compile_path, generation);
+}
+
+void CppScript::_start_async_compile(const String &p_source, const String &p_path, uint64_t p_generation) {
+	AsyncCompileContext *context = memnew(AsyncCompileContext);
+	context->script = this;
+	context->source = p_source;
+	context->path = p_path;
+	context->generation = p_generation;
+	Thread::Settings settings;
+	settings.priority = Thread::PRIORITY_LOW;
+	Thread::ID thread_id = async_compile_thread.start(&CppScript::_async_compile_thread, context, settings);
+	if (thread_id == Thread::UNASSIGNED_ID) {
+		memdelete(context);
+		MutexLock lock(async_compile_mutex);
+		async_result = CppScriptCompileResult();
+		async_result.error = "Could not start the CppScript compiler worker thread.";
+		async_result_source = p_source;
+		async_result_path = p_path;
+		result_generation = p_generation;
+		async_result_ready = true;
+		call_deferred(SNAME("_finish_async_compile"));
+	}
+}
+
+
+void CppScript::_async_compile_thread(void *p_userdata) {
+	AsyncCompileContext *context = static_cast<AsyncCompileContext *>(p_userdata);
+	CppScript *script = context->script;
+	CppScriptCompileResult result = CppScriptCompiler::compile(context->source, context->path, false);
+	{
+		MutexLock lock(script->async_compile_mutex);
+		script->async_result = result;
+		script->async_result_source = context->source;
+		script->async_result_path = context->path;
+		script->result_generation = context->generation;
+		script->async_result_ready = true;
+	}
+	script->call_deferred(SNAME("_finish_async_compile"));
+	memdelete(context);
+}
+
+void CppScript::_finish_async_compile() {
+	if (async_compile_thread.is_started()) {
+		async_compile_thread.wait_to_finish();
+	}
+
+	CppScriptCompileResult result;
+	String result_source;
+	String result_path;
+	String latest_source;
+	String latest_path;
+	uint64_t completed_generation;
+	uint64_t latest_generation;
+	{
+		MutexLock lock(async_compile_mutex);
+		if (!async_result_ready) {
+			return;
+		}
+		result = async_result;
+		completed_generation = result_generation;
+		latest_generation = requested_generation;
+		result_source = async_result_source;
+		result_path = async_result_path;
+		latest_source = source_code;
+		latest_path = get_path();
+		if (source_generation != requested_generation || latest_source != async_source || latest_path != async_path) {
+			requested_generation = source_generation;
+			async_source = latest_source;
+			async_path = latest_path;
+		}
+		latest_generation = requested_generation;
+		async_result_ready = false;
+	}
+
+	if (completed_generation != latest_generation || result_source != latest_source || result_path != latest_path) {
+		_start_async_compile(latest_source, latest_path, latest_generation);
+		return;
+	}
+
+	CppScriptCompiler::store_validation_result(result_path, result_source, result);
+	bool compile_applied = result.success;
+	if (result.success) {
+		// The native compile has completed on the worker. Reload now consumes the
+		// manifest cache and performs only library loading and instance swapping.
+		compile_applied = _reload(true, false) == OK;
+	} else {
+		MutexLock lock(lifecycle_mutex);
+		compile_error = result.error;
+		cppscript_debug_set_error(compile_error);
+		if (!valid || library.is_null()) {
+			valid = false;
+			library.unref();
+			default_values.clear();
+			metadata = CppScriptCompiler::parse_source_metadata(result_source);
+		}
+	}
+
+	_update_placeholders();
+	emit_signal(SNAME("compilation_finished"), compile_applied);
+	if (ScriptEditor::get_singleton()) {
+		ScriptEditorBase *resource_editor = ScriptEditor::get_singleton()->get_script_container()->get_resource_editor(Ref<Resource>(this));
+		if (resource_editor) {
+			resource_editor->validate_script();
+		}
+	}
+}
+#endif
 
 #ifdef TOOLS_ENABLED
 void CppScript::_update_placeholders() {

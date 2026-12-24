@@ -37,6 +37,7 @@
 
 #ifdef TOOLS_ENABLED
 #include "editor/cppscript_editor_language.h"
+#include "editor/cppscript_editor_plugin.h"
 #include "editor/cppscript_export_plugin.h"
 #include "editor/cppscript_highlighter.h"
 #include "editor/editor_node.h"
@@ -45,17 +46,29 @@
 #endif
 
 #include "core/config/project_settings.h"
+#include "servers/display/display_server.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 
 static CppScriptLanguage *script_language_cpp = nullptr;
 static Ref<ResourceFormatLoaderCppScript> resource_loader_cpp;
 static Ref<ResourceFormatSaverCppScript> resource_saver_cpp;
+#ifdef TOOLS_ENABLED
+static CppScriptEditorPlugin *editor_plugin_cppscript = nullptr;
+#endif
 
 #ifdef TOOLS_ENABLED
+static void _create_cppscript_editor_plugin() {
+	if (editor_plugin_cppscript == nullptr && DisplayServer::get_singleton() && DisplayServer::get_singleton()->get_name() != "headless") {
+		editor_plugin_cppscript = memnew(CppScriptEditorPlugin);
+	}
+}
+
 static void _editor_init_cppscript() {
+	callable_mp_static(&_create_cppscript_editor_plugin).call_deferred();
 	Ref<CppScriptExportPlugin> export_plugin;
 	export_plugin.instantiate();
 	EditorExport::get_singleton()->add_export_plugin(export_plugin);
@@ -118,6 +131,10 @@ void uninitialize_cppscript_module(ModuleInitializationLevel p_level) {
 
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		if (editor_plugin_cppscript) {
+			memdelete(editor_plugin_cppscript);
+			editor_plugin_cppscript = nullptr;
+		}
 		if (CppScriptEditorLanguage::get_singleton()) {
 			memdelete(CppScriptEditorLanguage::get_singleton());
 		}

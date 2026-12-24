@@ -55,6 +55,12 @@ func _run() -> void:
 	# The failed compilation should leave the previous instance usable.
 	var error = script.reload(true)
 	ok = ok and error != OK and node.call("multiply", 3) == 30
+	script.source_code = original
+	for edit_index in range(8):
+		script.source_code = original + "\n// rapid edit %d" % edit_index
+		script.compile_async()
+	var latest_compile_succeeded: bool = await script.compilation_finished
+	ok = ok and latest_compile_succeeded and node.call("multiply", 3) == 30
 	var temporary := Node.new()
 	temporary.name = "Temporary"
 	node.add_child(temporary)

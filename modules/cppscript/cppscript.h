@@ -35,6 +35,9 @@
 #include "core/doc_data.h"
 #include "core/object/script_language.h"
 #include "core/os/mutex.h"
+#ifdef TOOLS_ENABLED
+#include "core/os/thread.h"
+#endif
 
 class CppScriptInstance;
 
@@ -54,6 +57,28 @@ class CppScript : public Script {
 	bool reloading = false;
 	mutable Mutex lifecycle_mutex;
 	int active_calls = 0;
+#ifdef TOOLS_ENABLED
+	Thread async_compile_thread;
+	Mutex async_compile_mutex;
+	String async_source;
+	String async_path;
+	String async_result_source;
+	String async_result_path;
+	uint64_t source_generation = 0;
+	uint64_t requested_generation = 0;
+	uint64_t result_generation = 0;
+	CppScriptCompileResult async_result;
+	bool async_result_ready = false;
+	struct AsyncCompileContext {
+		CppScript *script = nullptr;
+		String source;
+		String path;
+		uint64_t generation = 0;
+	};
+	static void _async_compile_thread(void *p_userdata);
+	void _finish_async_compile();
+	void _start_async_compile(const String &p_source, const String &p_path, uint64_t p_generation);
+#endif
 
 	// Pins the current instance/library generation while native code is in use.
 	// Reload checks active_calls while holding the same mutex.
@@ -108,6 +133,7 @@ public:
 	Vector<DocData::ClassDoc> get_documentation() const override;
 	String get_class_icon_path() const override;
 	PropertyInfo get_class_category() const override;
+	void compile_async();
 #endif
 
 	bool has_method(const StringName &p_method) const override;

@@ -50,7 +50,11 @@ freed becomes invalid instead of dereferencing freed memory. This changes the
 runtime ABI to version 4; scripts are rebuilt automatically when loaded.
 Set `cppscript/hot_reload/enabled` to false to prevent reloading live instances.
 Compiler output is cached under the project's data directory. Local header
-changes invalidate the cache through GCC/Clang dependency files.
+changes invalidate the cache through GCC/Clang dependency files. In the editor,
+compilation runs on a background thread. If the source changes during a build,
+that result is discarded and the newest source is compiled next. Failed builds
+keep the last working library active. Use **Project > Tools > Clear CppScript
+Cache** to remove cached files; libraries still loaded by the project are kept.
 
 The editor export plugin includes compiled script libraries in the project
 pack. The runtime extracts and loads them from the user data directory. Export
