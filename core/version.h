@@ -38,7 +38,8 @@
 #define _MKSTR(m_x) _STR(m_x)
 #endif
 
-// Godot versions are of the form <major>.<minor> for the initial release,
+// Wasp Engine versions (kept Godot 4.x-compatible, see version.py) are of
+// the form <major>.<minor> for the initial release,
 // and then <major>.<minor>.<patch> for subsequent bugfix releases where <patch> != 0
 // That's arbitrary, but we find it pretty and it's the current policy.
 
@@ -74,8 +75,13 @@
 // Example: "3.1.4.stable.mono.double.official"
 #define GODOT_VERSION_FULL_BUILD GODOT_VERSION_FULL_CONFIG "." GODOT_VERSION_BUILD
 
-// Same as above, but prepended with Godot's name and a cosmetic "v" for "version".
-// Example: "Godot v3.1.4.stable.official.mono.double"
+// Same as above, but prepended with the engine name (see version.py)
+// and a cosmetic "v" for "version".
+// Example: "Wasp Engine v3.1.4.stable.official.mono.double"
+// The GODOT_* macro names are kept on purpose: they are the Godot 4.x
+// compile-time/API surface used by modules and GDExtensions, so renaming
+// them would break compatibility for no user-visible benefit. Only the
+// string values (from version.py `name`) carry the Wasp branding.
 #define GODOT_VERSION_FULL_NAME GODOT_VERSION_NAME " v" GODOT_VERSION_FULL_BUILD
 
 // Git commit hash, generated at build time in `core/version_hash.gen.cpp`.

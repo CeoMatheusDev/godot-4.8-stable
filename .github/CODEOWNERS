@@ -255,6 +255,12 @@
 /modules/physx/**/*.py                         @godotengine/physics @godotengine/buildsystem
 /modules/physx/**/SCsub                        @godotengine/physics @godotengine/buildsystem
 
+## CppScript
+/modules/cppscript/                             @CeoMatheusDev
+/modules/cppscript/**/*.py                      @CeoMatheusDev @godotengine/buildsystem
+/modules/cppscript/**/SCsub                     @CeoMatheusDev @godotengine/buildsystem
+/modules/cppscript/editor/                      @CeoMatheusDev @godotengine/editor
+
 ## Rendering
 /modules/glslang/                             @godotengine/rendering
 /modules/glslang/**/*.py                      @godotengine/rendering @godotengine/buildsystem

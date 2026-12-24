@@ -34,13 +34,13 @@
 #include "cppscript_language.h"
 #include "cppscript_runtime_api.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
-#include "core/config/engine.h"
-#include "core/object/class_db.h"
 #include "core/object/callable_mp.h"
+#include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
@@ -239,7 +239,7 @@ Ref<Script> CppScript::get_base_script() const {
 			}
 		}
 		if (CppScriptLanguage::get_singleton()) {
-			for (CppScript *script : CppScriptLanguage::get_singleton()->scripts) {
+			for (CppScript *script : CppScriptLanguage::get_singleton()->get_scripts()) {
 				if (script->get_global_name() == metadata.base_name) {
 					return Ref<Script>(script);
 				}
@@ -368,6 +368,26 @@ Error CppScript::reload(bool p_keep_state) {
 	return _reload(p_keep_state, true);
 }
 
+// Returns true when `p_owner` is still an instance of the base named by a CppScript.
+// The base is either a native class (checked with ClassDB) or another CppScript global class
+// (checked by walking the owner's script chain).
+static bool owner_inherits_base(Object *p_owner, const String &p_base) {
+	if (p_base.is_empty() || p_owner == nullptr) {
+		return true;
+	}
+	if (ClassDB::class_exists(p_base)) {
+		return p_owner->is_class(p_base);
+	}
+	Ref<Script> script = p_owner->get_script();
+	while (script.is_valid()) {
+		if (script->get_global_name() == StringName(p_base)) {
+			return true;
+		}
+		script = script->get_base_script();
+	}
+	return false;
+}
+
 Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScriptCompileResult *p_precompiled) {
 	MutexLock lock(lifecycle_mutex);
 	// Native calls may call back into Godot and request a reload themselves.
@@ -385,11 +405,8 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScrip
 		if (!GLOBAL_GET("cppscript/hot_reload/enabled")) {
 			return ERR_UNAVAILABLE;
 		}
-		// preserve_state controls whether full C++ member state is serialized beyond exported properties.
-		// When disabled (default), only exported properties are preserved (current prepare_reload behavior).
-		// When enabled, future serialization hooks will preserve additional state.
-		bool preserve = GLOBAL_GET("cppscript/hot_reload/preserve_state");
-		(void)preserve;
+		// Exported properties are always carried over to the new library (see prepare_reload).
+		// Other C++ member state is not preserved.
 	}
 	reloading = true;
 
@@ -445,7 +462,7 @@ Error CppScript::_reload(bool p_keep_state, bool p_report_errors, const CppScrip
 		// Existing owners cannot change their native Godot class on reload.
 		for (CppScriptInstance *instance : instances) {
 			String base = new_library->get_metadata().base_name;
-			if (!ClassDB::class_exists(base) || !instance->get_owner()->is_class(base)) {
+			if (!owner_inherits_base(instance->get_owner(), base)) {
 				reloading = false;
 				compile_error = "The new CppScript base class is incompatible with an existing owner.";
 				return ERR_INVALID_DATA;
@@ -597,8 +614,9 @@ void CppScript::_start_async_compile(const String &p_source, const String &p_pat
 		MutexLock lock(async_compile_mutex);
 		async_thread_generation = p_generation;
 	}
-	Thread::ID thread_id = async_compile_thread.start(&CppScript::_async_compile_thread, context, settings);
-	if (thread_id == Thread::UNASSIGNED_ID) {
+	// Thread::start() returns void in Godot 4.8; success is observed through is_started().
+	async_compile_thread.start(&CppScript::_async_compile_thread, context, settings);
+	if (!async_compile_thread.is_started()) {
 		memdelete(context);
 		MutexLock lock(async_compile_mutex);
 		async_thread_generation = 0;
@@ -611,7 +629,6 @@ void CppScript::_start_async_compile(const String &p_source, const String &p_pat
 		call_deferred(SNAME("_finish_async_compile"));
 	}
 }
-
 
 void CppScript::_async_compile_thread(void *p_userdata) {
 	AsyncCompileContext *context = static_cast<AsyncCompileContext *>(p_userdata);

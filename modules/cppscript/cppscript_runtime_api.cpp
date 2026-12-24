@@ -97,11 +97,14 @@ inline uint64_t to_handle(Object *p_object) {
 }
 
 inline const char *store_engine_string(const String &p_string) {
-	static thread_local std::array<CharString, 64> ring;
-	static thread_local size_t index = 0;
-	CharString &slot = ring[index++ % ring.size()];
-	slot = p_string.utf8();
-	return slot.get_data();
+	// Strings live until the outermost engine-to-library call returns (see CppScriptCallScope).
+	std::deque<CharString> &strings = CppScriptCallScope::strings();
+	strings.push_back(p_string.utf8());
+	return strings.back().get_data();
+}
+
+int api_is_instance_valid(uint64_t p_object_handle) {
+	return from_handle(p_object_handle) != nullptr ? 1 : 0;
 }
 
 int32_t variant_type_to_c(Variant::Type p_type) {
@@ -353,6 +356,7 @@ const CppScriptAPI runtime_api = {
 	api_push_stack_frame,
 	api_pop_stack_frame,
 	api_debug_break,
+	api_is_instance_valid,
 };
 
 } // namespace

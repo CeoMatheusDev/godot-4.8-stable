@@ -42,6 +42,7 @@ class CppScriptLanguage : public ScriptLanguage {
 
 public:
 	static CppScriptLanguage *get_singleton() { return singleton; }
+	const HashSet<CppScript *> &get_scripts() const { return scripts; }
 
 	CppScriptLanguage();
 	~CppScriptLanguage();

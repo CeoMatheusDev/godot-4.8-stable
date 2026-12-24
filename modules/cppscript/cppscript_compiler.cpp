@@ -47,6 +47,12 @@ namespace {
 
 Mutex compiler_mutex;
 Mutex loaded_libraries_mutex;
+
+// Build telemetry, shared by the worker threads that compile scripts.
+Mutex build_telemetry_mutex;
+CppScriptBuildStats build_telemetry_stats;
+Vector<CppScriptBuildRecord> build_telemetry_history;
+const int BUILD_TELEMETRY_HISTORY_LIMIT = 100;
 HashMap<String, int> loaded_libraries;
 
 struct ValidationCacheEntry {
@@ -437,12 +443,65 @@ String CppScriptCompiler::get_cache_dir() {
 	return cache_dir;
 }
 
+namespace {
+
+// Returns a copy of the source with comments and string/char literal contents replaced by spaces.
+// The length and line layout are preserved, so positions found in the result also index the original.
+String mask_comments_and_literals(const String &p_source) {
+	const int length = p_source.length();
+	Vector<char32_t> out;
+	out.resize(length);
+	char32_t *dst = out.ptrw();
+	int i = 0;
+	while (i < length) {
+		const char32_t c = p_source[i];
+		const char32_t next = i + 1 < length ? p_source[i + 1] : 0;
+		if (c == '/' && next == '/') {
+			while (i < length && p_source[i] != '\n') {
+				dst[i++] = ' ';
+			}
+		} else if (c == '/' && next == '*') {
+			dst[i++] = ' ';
+			dst[i++] = ' ';
+			while (i < length && !(p_source[i] == '*' && i + 1 < length && p_source[i + 1] == '/')) {
+				dst[i] = p_source[i] == '\n' ? '\n' : ' ';
+				i++;
+			}
+			for (int k = 0; k < 2 && i < length; k++) {
+				dst[i++] = ' ';
+			}
+		} else if (c == '"' || c == '\'') {
+			const char32_t quote = c;
+			dst[i++] = quote;
+			while (i < length && p_source[i] != quote && p_source[i] != '\n') {
+				if (p_source[i] == '\\' && i + 1 < length) {
+					dst[i++] = ' ';
+				}
+				dst[i++] = ' ';
+			}
+			if (i < length && p_source[i] == quote) {
+				dst[i++] = quote;
+			}
+		} else {
+			dst[i++] = c;
+		}
+	}
+	out.push_back(0);
+	return String(out.ptr());
+}
+
+} // namespace
+
 CppScriptMetadata CppScriptCompiler::parse_source_metadata(const String &p_source) {
+	// Markers inside comments or string literals do not count, so match on the masked text
+	// and read the arguments from the original source at the same positions.
+	const String masked = mask_comments_and_literals(p_source);
 	CppScriptMetadata metadata;
-	int class_pos = p_source.find("CPPSCRIPT_CLASS(");
+	const String macro = "CPPSCRIPT_CLASS(";
+	int class_pos = masked.find(macro);
 	if (class_pos != -1) {
-		int start = class_pos + String("CPPSCRIPT_CLASS(").length();
-		int end = p_source.find(")", start);
+		int start = class_pos + macro.length();
+		int end = masked.find(")", start);
 		if (end != -1) {
 			String args = p_source.substr(start, end - start);
 			int comma = args.find(",");
@@ -450,7 +509,11 @@ CppScriptMetadata CppScriptCompiler::parse_source_metadata(const String &p_sourc
 				metadata.class_name = trimmed_identifier(args.substr(0, comma));
 				String base = args.substr(comma + 1).strip_edges();
 				base = base.trim_prefix("public ").trim_prefix("protected ").trim_prefix("private ").strip_edges();
-				if (base.begins_with("\"") && base.ends_with("\"")) {
+				if (base.length() >= 2 && base.begins_with("\"") && base.ends_with("\"")) {
+					// A quoted base names the engine class directly, e.g. CPPSCRIPT_CLASS(MyNode, "Node2D").
+					base = base.substr(1, base.length() - 2).strip_edges();
+				}
+				if (base.is_empty()) {
 					base = "Node";
 				}
 				metadata.base_name = trimmed_identifier(base);
@@ -458,8 +521,8 @@ CppScriptMetadata CppScriptCompiler::parse_source_metadata(const String &p_sourc
 			}
 		}
 	}
-	metadata.is_tool = p_source.contains("CPPSCRIPT_TOOL");
-	metadata.is_abstract = p_source.contains("CPPSCRIPT_ABSTRACT");
+	metadata.is_tool = masked.contains("CPPSCRIPT_TOOL");
+	metadata.is_abstract = masked.contains("CPPSCRIPT_ABSTRACT");
 	return metadata;
 }
 
@@ -519,6 +582,53 @@ void CppScriptCompiler::parse_diagnostics(const String &p_output, const String &
 }
 
 CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const String &p_script_path, bool p_force) {
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	CppScriptCompileResult result = _compile_uncached(p_source, p_script_path, p_force);
+	const uint64_t duration_usec = OS::get_singleton()->get_ticks_usec() - start_usec;
+
+	CppScriptBuildRecord record;
+	record.script_path = p_script_path;
+	record.success = result.success;
+	record.from_cache = result.from_cache;
+	record.duration_usec = duration_usec;
+	record.error = result.error;
+
+	MutexLock lock(build_telemetry_mutex);
+	build_telemetry_stats.requests++;
+	if (result.from_cache) {
+		build_telemetry_stats.cache_hits++;
+	}
+	if (!result.success) {
+		build_telemetry_stats.failures++;
+	}
+	build_telemetry_stats.last_duration_usec = duration_usec;
+	build_telemetry_stats.total_duration_usec += duration_usec;
+	build_telemetry_history.push_back(record);
+	if (build_telemetry_history.size() > BUILD_TELEMETRY_HISTORY_LIMIT) {
+		build_telemetry_history.remove_at(0);
+	}
+	return result;
+}
+
+CppScriptBuildStats CppScriptCompiler::get_build_stats() {
+	MutexLock lock(build_telemetry_mutex);
+	return build_telemetry_stats;
+}
+
+Vector<CppScriptBuildRecord> CppScriptCompiler::get_build_history() {
+	MutexLock lock(build_telemetry_mutex);
+	return build_telemetry_history;
+}
+
+double CppScriptCompiler::monitor_last_compile_ms() {
+	return (double)get_build_stats().last_duration_usec / 1000.0;
+}
+
+double CppScriptCompiler::monitor_failed_compiles() {
+	return (double)get_build_stats().failures;
+}
+
+CppScriptCompileResult CppScriptCompiler::_compile_uncached(const String &p_source, const String &p_script_path, bool p_force) {
 	CppScriptCompileResult result;
 	result.configuration_hash = compilation_configuration_hash();
 
@@ -568,6 +678,8 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 	hash_input += "\n--" + String(warnings_as_errors ? "Werror" : "");
 	hash_input += "\n--" + String(enable_breakpoints ? "dbg" : "nodebug");
 	hash_input += "\n--" + String(sdk_full_api ? "full" : "lite");
+	// Covers the resolved compiler binary (path, mtime, size) and the include directory.
+	hash_input += "\n--" + result.configuration_hash;
 	hash_input += "\n--" + header_source;
 	hash_input += "\n--" + runtime_header_source;
 	String hash = hash_input.sha256_text();
@@ -640,8 +752,12 @@ CppScriptCompileResult CppScriptCompiler::compile(const String &p_source, const 
 		}
 		for (String d : def_list) {
 			d = d.strip_edges();
-			if (d.is_empty()) continue;
-			if (!d.begins_with("-D")) d = "-D" + d;
+			if (d.is_empty()) {
+				continue;
+			}
+			if (!d.begins_with("-D")) {
+				d = "-D" + d;
+			}
 			args.push_back(d);
 		}
 	}

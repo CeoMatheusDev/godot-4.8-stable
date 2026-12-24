@@ -49,10 +49,7 @@ void PhysXProjectSettings::register_settings() {
 	GLOBAL_DEF("physics/physx_3d/sleep_time_before_sleep", 0.5);
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_time_before_sleep", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
 	GLOBAL_DEF("physics/physx_3d/enable_soft_body_self_collision", false);
-	GLOBAL_DEF("physics/physx_3d/enable_vehicles", false);
-	GLOBAL_DEF("physics/physx_3d/enable_articulations", false);
 	GLOBAL_DEF("physics/physx_3d/enable_gpu_dynamics", false);
-	GLOBAL_DEF("physics/physx_3d/enable_character_controllers", false);
 
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp_static(&PhysXProjectSettings::read_settings));
 	read_settings();
@@ -67,8 +64,5 @@ void PhysXProjectSettings::read_settings() {
 	sleep_angular_threshold = GLOBAL_GET("physics/physx_3d/sleep_angular_threshold");
 	sleep_time_before_sleep = GLOBAL_GET("physics/physx_3d/sleep_time_before_sleep");
 	enable_soft_body_self_collision = GLOBAL_GET("physics/physx_3d/enable_soft_body_self_collision");
-	enable_vehicles = GLOBAL_GET("physics/physx_3d/enable_vehicles");
-	enable_articulations = GLOBAL_GET("physics/physx_3d/enable_articulations");
 	enable_gpu_dynamics = GLOBAL_GET("physics/physx_3d/enable_gpu_dynamics");
-	enable_character_controllers = GLOBAL_GET("physics/physx_3d/enable_character_controllers");
 }

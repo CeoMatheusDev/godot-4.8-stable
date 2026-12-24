@@ -36,14 +36,42 @@
 #include "core/io/file_access.h"
 #include "core/os/os.h"
 
+namespace {
+
+// Maps an engine OS name (e.g. "Windows", "macOS", "FreeBSD") to the CppScript target family.
+String cppscript_target_family(const String &p_os_name) {
+	const String os = p_os_name.to_lower();
+	if (os.contains("linux") || os.contains("bsd")) {
+		return "linux";
+	}
+	if (os.contains("windows")) {
+		return "windows";
+	}
+	if (os.contains("macos") || os.contains("osx")) {
+		return "macos";
+	}
+	if (os.contains("android")) {
+		return "android";
+	}
+	if (os.contains("ios")) {
+		return "ios";
+	}
+	if (os.contains("web")) {
+		return "web";
+	}
+	return os;
+}
+
+} // namespace
+
 void CppScriptExportPlugin::_export_file(const String &p_path, const String &p_type, const HashSet<String> &p_features) {
-	// Respect export/enable_all_targets — when false, only include for compatible platforms.
-	// Default true allows any platform (no filtering).
+	// Without a toolchain for the target, the library is built for the host, so it can only be
+	// embedded when the export target is the host. Otherwise it would be a binary that cannot load.
+	// export/enable_all_targets: true reports an error, false skips the file with a warning.
 	bool allow_all = true;
 	if (ProjectSettings::get_singleton()->has_setting("cppscript/export/enable_all_targets")) {
 		allow_all = (bool)ProjectSettings::get_singleton()->get_setting("cppscript/export/enable_all_targets", true);
 	}
-	(void)allow_all;
 	if (p_path.get_extension().to_lower() != "cpp") {
 		return;
 	}
@@ -53,6 +81,16 @@ void CppScriptExportPlugin::_export_file(const String &p_path, const String &p_t
 	}
 
 	Ref<EditorExportPlatform> platform = get_export_platform();
+
+	const String target_family = platform.is_valid() ? cppscript_target_family(platform->get_os_name()) : String();
+	const String host_family = cppscript_target_family(OS::get_singleton()->get_name());
+	if (!target_family.is_empty() && target_family != host_family) {
+		if (platform.is_valid()) {
+			const String message = vformat("%s is built for %s and cannot be embedded in a %s export. Export for the host platform or provide a cross toolchain.", p_path, host_family, target_family);
+			platform->add_message(allow_all ? EditorExportPlatform::EXPORT_MESSAGE_ERROR : EditorExportPlatform::EXPORT_MESSAGE_WARNING, "CppScript", message);
+		}
+		return;
+	}
 
 	CppScriptCompileResult result = CppScriptCompiler::compile(source, p_path, false);
 	if (!result.success) {

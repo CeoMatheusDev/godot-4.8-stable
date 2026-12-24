@@ -40,7 +40,10 @@ extern "C" {
 // This must stay a plain C ABI so the script libraries don't need to link
 // against the engine executable nor include internal engine headers.
 
-#define CPPSCRIPT_RUNTIME_ABI_VERSION 4
+// ABI history:
+//   4 - initial stable ABI.
+//   5 - adds `is_instance_valid` (appended; v4 libraries never read it).
+#define CPPSCRIPT_RUNTIME_ABI_VERSION 5
 
 typedef enum {
 	CPPSCRIPT_VARIANT_NIL = 0,
@@ -54,6 +57,8 @@ typedef enum {
 	CPPSCRIPT_VARIANT_OBJECT,
 } CppScriptVariantType;
 
+// String lifetime: `string_value` pointers returned by the engine stay valid until
+// the outermost engine-to-library call returns. Copy them if you need them later.
 typedef struct CppScriptVariant {
 	int32_t type;
 	int32_t bool_value;
@@ -102,6 +107,9 @@ typedef struct CppScriptAPI {
 
 	// Request a debugger break at the current script location.
 	void (*debug_break)(const char *message);
+
+	// ABI 5: returns 1 while the object behind the handle is alive, 0 once it was freed.
+	int (*is_instance_valid)(uint64_t object_handle);
 } CppScriptAPI;
 
 // Struct exported by every compiled C++ script shared library through the

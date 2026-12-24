@@ -32,16 +32,19 @@
 
 #include "cppscript_runtime.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <sstream>
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -306,6 +309,31 @@ inline const CppScriptAPI *&api_storage() {
 
 inline const CppScriptAPI *api() {
 	return api_storage();
+}
+
+// Runs a native entry point. C++ exceptions must not cross the C ABI into the engine, so they
+// are reported here and turned into CPPSCRIPT_CALL_ERROR. Builds without exceptions call directly.
+template <typename Fn>
+inline int guarded_native_call(const char *p_entry, Fn &&p_fn) {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+	try {
+		return p_fn();
+	} catch (const std::exception &e) {
+		if (api() && api()->printerr) {
+			std::string message = std::string("Unhandled C++ exception in ") + p_entry + ": " + e.what();
+			api()->printerr(message.c_str());
+		}
+	} catch (...) {
+		if (api() && api()->printerr) {
+			std::string message = std::string("Unhandled C++ exception in ") + p_entry;
+			api()->printerr(message.c_str());
+		}
+	}
+	return CPPSCRIPT_CALL_ERROR;
+#else
+	(void)p_entry;
+	return p_fn();
+#endif
 }
 
 inline std::string strip_namespace(const std::string &p_name) {
@@ -891,39 +919,45 @@ struct LibraryHolder {
 	}
 
 	static int call_method(void *p_instance, const char *p_method, const CppScriptVariant *p_args, int p_argc, CppScriptVariant *p_ret) {
-		Class *instance = static_cast<Class *>(p_instance);
-		std::vector<Variant> args;
-		args.reserve((size_t)(p_argc > 0 ? p_argc : 0));
-		for (int i = 0; i < p_argc; i++) {
-			args.push_back(variant_from_c(p_args[i]));
-		}
-		Variant ret;
-		const CppScriptClassInfo &info = Class::cppscript_class_info();
-		const char *source = info.source_path.c_str();
-		for (const MethodBinding &method : info.methods) {
-			if (method.name == p_method) {
-				StackFrameGuard frame(p_method, source, method.line, instance->_cppscript_get_handle());
-				if (!method.invoke(instance, args, ret)) {
-					return CPPSCRIPT_CALL_INVALID_ARGS;
-				}
-				if (p_ret) {
-					variant_to_c(ret, p_ret);
-				}
-				return CPPSCRIPT_CALL_OK;
+		return guarded_native_call("method call", [&]() -> int {
+			Class *instance = static_cast<Class *>(p_instance);
+			std::vector<Variant> args;
+			args.reserve((size_t)(p_argc > 0 ? p_argc : 0));
+			for (int i = 0; i < p_argc; i++) {
+				args.push_back(variant_from_c(p_args[i]));
 			}
-		}
-		if (hook_overridden<Class>(p_method)) {
-			StackFrameGuard frame(p_method, source, info.class_line, instance->_cppscript_get_handle());
-			int hook_result = call_hook(instance, p_method, args);
-			if (hook_result == CPPSCRIPT_CALL_OK && p_ret) {
-				variant_to_c(Variant(), p_ret);
+			Variant ret;
+			const CppScriptClassInfo &info = Class::cppscript_class_info();
+			const char *source = info.source_path.c_str();
+			for (const MethodBinding &method : info.methods) {
+				if (method.name == p_method) {
+					StackFrameGuard frame(p_method, source, method.line, instance->_cppscript_get_handle());
+					if (!method.invoke(instance, args, ret)) {
+						return CPPSCRIPT_CALL_INVALID_ARGS;
+					}
+					if (p_ret) {
+						variant_to_c(ret, p_ret);
+					}
+					return CPPSCRIPT_CALL_OK;
+				}
 			}
-			return hook_result;
-		}
-		return CPPSCRIPT_CALL_NOT_FOUND;
+			if (hook_overridden<Class>(p_method)) {
+				StackFrameGuard frame(p_method, source, info.class_line, instance->_cppscript_get_handle());
+				int hook_result = call_hook(instance, p_method, args);
+				if (hook_result == CPPSCRIPT_CALL_OK && p_ret) {
+					variant_to_c(Variant(), p_ret);
+				}
+				return hook_result;
+			}
+			return CPPSCRIPT_CALL_NOT_FOUND;
+		});
 	}
 
 	static int get_property(void *p_instance, const char *p_property, CppScriptVariant *p_value) {
+		return guarded_native_call("property read", [&]() -> int { return get_property_impl(p_instance, p_property, p_value); });
+	}
+
+	static int get_property_impl(void *p_instance, const char *p_property, CppScriptVariant *p_value) {
 		Class *instance = static_cast<Class *>(p_instance);
 		for (const PropertyBinding &property : Class::cppscript_class_info().properties) {
 			if (property.name == p_property) {
@@ -941,6 +975,10 @@ struct LibraryHolder {
 	}
 
 	static int set_property(void *p_instance, const char *p_property, const CppScriptVariant *p_value) {
+		return guarded_native_call("property write", [&]() -> int { return set_property_impl(p_instance, p_property, p_value); });
+	}
+
+	static int set_property_impl(void *p_instance, const char *p_property, const CppScriptVariant *p_value) {
 		Class *instance = static_cast<Class *>(p_instance);
 		for (const PropertyBinding &property : Class::cppscript_class_info().properties) {
 			if (property.name == p_property) {
@@ -965,7 +1003,11 @@ struct LibraryHolder {
 		return hook_overridden<Class>(p_method) ? 1 : 0;
 	}
 
-	static void notification(void *p_instance, int p_notification, int) {
+	static void notification(void *p_instance, int p_notification, int reversed) {
+		guarded_native_call("notification", [&]() -> int { notification_impl(p_instance, p_notification, reversed); return CPPSCRIPT_CALL_OK; });
+	}
+
+	static void notification_impl(void *p_instance, int p_notification, int) {
 		Class *instance = static_cast<Class *>(p_instance);
 		const CppScriptClassInfo &info = Class::cppscript_class_info();
 		StackFrameGuard frame("_notification", info.source_path.c_str(), info.class_line, instance->_cppscript_get_handle());
@@ -1372,17 +1414,28 @@ inline Node *wrap_node_handle(uint64_t p_handle) {
 	if (p_handle == 0) {
 		return nullptr;
 	}
-	// Wrappers are non-owning views keyed by the native node pointer. Reusing
-	// them keeps repeated get_node/get_parent calls allocation-free and avoids
-	// leaking wrapper objects.
-	static thread_local std::vector<std::pair<uint64_t, Node *>> cache;
-	for (const auto &entry : cache) {
-		if (entry.first == p_handle) {
-			return entry.second;
+	// Wrappers are non-owning views keyed by the engine object handle (ObjectID).
+	// Reusing them keeps repeated get_node/get_parent calls allocation-free. Entries
+	// for freed objects are swept once the cache grows, so it does not grow forever.
+	static thread_local std::unordered_map<uint64_t, Node *> cache;
+	static thread_local size_t sweep_threshold = 256;
+	auto found = cache.find(p_handle);
+	if (found != cache.end()) {
+		return found->second;
+	}
+	if (cache.size() >= sweep_threshold && detail::api() && detail::api()->is_instance_valid) {
+		for (auto it = cache.begin(); it != cache.end();) {
+			if (!detail::api()->is_instance_valid(it->first)) {
+				delete it->second;
+				it = cache.erase(it);
+			} else {
+				++it;
+			}
 		}
+		sweep_threshold = std::max<size_t>(256, cache.size() * 2);
 	}
 	Node *wrapper = new Node(p_handle);
-	cache.emplace_back(p_handle, wrapper);
+	cache.emplace(p_handle, wrapper);
 	return wrapper;
 }
 

@@ -1,4 +1,4 @@
-# Fish completion for the Godot editor
+# Fish completion for the Wasp editor
 # To use it, install this file in `~/.config/fish/completions` then restart your shell.
 # You can also `source` this file directly in your shell startup file.
 #

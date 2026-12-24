@@ -615,17 +615,19 @@ void PhysXSoftBody3D::solve_self_contacts() {
 	// Lightweight PBD self-collision: repulsive spring between nearby non-linked nodes.
 	const real_t self_margin = COLLISION_MARGIN * 0.5;
 	const real_t self_margin_sq = self_margin * self_margin;
+	// Linked pairs are looked up in a set built once per solve, so each candidate pair costs O(1)
+	// instead of a scan over all links.
+	HashSet<uint64_t> linked_pairs;
+	linked_pairs.reserve(links.size());
+	for (const Link &link : links) {
+		const uint32_t lo = MIN(link.nodes[0], link.nodes[1]);
+		const uint32_t hi = MAX(link.nodes[0], link.nodes[1]);
+		linked_pairs.insert((uint64_t)lo << 32 | hi);
+	}
 	for (uint32_t i = 0; i < nodes.size(); i++) {
 		for (uint32_t j = i + 1; j < nodes.size(); j++) {
 			// Skip linked nodes (already constrained) and pinned-pinned pairs.
-			bool linked = false;
-			for (const Link &link : links) {
-				if ((link.nodes[0] == i && link.nodes[1] == j) || (link.nodes[0] == j && link.nodes[1] == i)) {
-					linked = true;
-					break;
-				}
-			}
-			if (linked) {
+			if (linked_pairs.has((uint64_t)i << 32 | j)) {
 				continue;
 			}
 			const real_t inv_mass = nodes[i].inverse_mass + nodes[j].inverse_mass;

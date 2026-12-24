@@ -37,7 +37,9 @@
 #include "physx_project_settings.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
+#include "main/performance.h"
 
 #include <cfloat>
 
@@ -189,6 +191,7 @@ PhysXPhysicsServer3D::~PhysXPhysicsServer3D() {
 }
 
 void PhysXPhysicsServer3D::init() {
+	_register_debug_monitors();
 	if (dispatcher != nullptr) {
 		return;
 	}
@@ -209,6 +212,7 @@ void PhysXPhysicsServer3D::init() {
 }
 
 void PhysXPhysicsServer3D::finish() {
+	_unregister_debug_monitors();
 	Vector<PhysXSpace3D *> spaces;
 	for (PhysXSpace3D *space : all_spaces) {
 		spaces.push_back(space);
@@ -420,10 +424,6 @@ static void physx_apply_contact_offsets(physx::PxShape *p_shape, const PhysXSpac
 	// The contact offset must stay strictly above the rest offset, which is never positive here.
 	p_shape->setContactOffset((physx::PxReal)MAX(separation, real_t(0.0001)));
 	p_shape->setRestOffset((physx::PxReal)-MAX(penetration, real_t(0)));
-	if (PhysXProjectSettings::contact_recycle_radius > 0.0f && p_space->scene) {
-		// contactCorrelationDistance is a scene-level PhysX setting; apply per-shape via scene if available.
-		// Stored here for filtering; actual PxScene::setContactCorrelationDistance is set in ensure_space_scene.
-	}
 }
 
 // Maps Godot's solver iteration count plus PhysX-specific overrides onto PhysX solver iterations.
@@ -1383,11 +1383,15 @@ void PhysXPhysicsServer3D::ensure_space_scene(PhysXSpace3D *p_space) {
 	// Bounce as soon as bodies touch at a moderate speed. The default ignores impacts below 2 m/s.
 	scene_desc.bounceThresholdVelocity = 1.0f;
 	if (PhysXProjectSettings::contact_recycle_radius > 0.0f) {
-		scene_desc.contactCorrelationDistance = (physx::PxReal)PhysXProjectSettings::contact_recycle_radius;
+		// PhysX 5.x has no contact correlation distance; the closest scene-level control is the
+		// friction correlation distance, which sets how far friction anchors are recycled between steps.
+		scene_desc.frictionCorrelationDistance = (physx::PxReal)PhysXProjectSettings::contact_recycle_radius;
 	}
 	if (PhysXProjectSettings::enable_gpu_dynamics) {
-		// GPU dynamics is opt-in; requires CUDA PhysX build. Flag kept for future enablement.
-		scene_desc.flags |= physx::PxSceneFlag::eENABLE_GPU_DYNAMICS;
+		// PhysX rejects eENABLE_GPU_DYNAMICS without a CUDA context manager, and createScene() then
+		// fails and leaves the space without a scene. This build is compiled with DISABLE_CUDA_PHYSX,
+		// so GPU dynamics is never available: run on the CPU and say so once.
+		WARN_PRINT_ONCE("PhysX GPU dynamics (physics/physx_3d/enable_gpu_dynamics) is not available in this build. Falling back to CPU dynamics.");
 	}
 	p_space->scene = physx_get_physics()->createScene(scene_desc);
 	ERR_FAIL_NULL(p_space->scene);
@@ -4248,7 +4252,41 @@ void PhysXPhysicsServer3D::step(real_t p_step) {
 	for (PhysXSpace3D *space : spaces) {
 		step_space(space, p_step);
 	}
+	// Cache debug counters here: monitors may be sampled while the physics thread is stepping.
+	monitor_active_bodies.set(get_process_info(PS3DE::INFO_ACTIVE_OBJECTS));
+	monitor_collision_pairs.set(get_process_info(PS3DE::INFO_COLLISION_PAIRS));
 	stepping = false;
+}
+
+// Debug monitors appear in the editor Debugger > Monitors tab under "Custom Monitors".
+void PhysXPhysicsServer3D::_register_debug_monitors() {
+	Performance *performance = Performance::get_singleton();
+	if (performance == nullptr || monitors_registered) {
+		return;
+	}
+	performance->add_custom_monitor("physx_3d/active_bodies", callable_mp_static(&PhysXPhysicsServer3D::_monitor_active_bodies), Vector<Variant>());
+	performance->add_custom_monitor("physx_3d/collision_pairs", callable_mp_static(&PhysXPhysicsServer3D::_monitor_collision_pairs), Vector<Variant>());
+	monitors_registered = true;
+}
+
+void PhysXPhysicsServer3D::_unregister_debug_monitors() {
+	Performance *performance = Performance::get_singleton();
+	if (performance == nullptr || !monitors_registered) {
+		return;
+	}
+	performance->remove_custom_monitor("physx_3d/active_bodies");
+	performance->remove_custom_monitor("physx_3d/collision_pairs");
+	monitors_registered = false;
+}
+
+double PhysXPhysicsServer3D::_monitor_active_bodies() {
+	const PhysXPhysicsServer3D *server = singleton;
+	return server != nullptr ? (double)server->monitor_active_bodies.get() : 0.0;
+}
+
+double PhysXPhysicsServer3D::_monitor_collision_pairs() {
+	const PhysXPhysicsServer3D *server = singleton;
+	return server != nullptr ? (double)server->monitor_collision_pairs.get() : 0.0;
 }
 
 void PhysXSimulationEventCallback::onContact(const physx::PxContactPairHeader &p_pair_header, const physx::PxContactPair *p_pairs, physx::PxU32 p_nb_pairs) {

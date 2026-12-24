@@ -35,13 +35,37 @@
 #include "core/string/string_name.h"
 #include "core/string/ustring.h"
 
+#include <deque>
+
 class Object;
+
+// Engine-to-library call scope. Strings handed to script code are kept alive until the
+// outermost call returns, so they can be read safely for the whole call.
+class CppScriptCallScope {
+public:
+	CppScriptCallScope() { depth()++; }
+	~CppScriptCallScope() {
+		if (--depth() == 0) {
+			strings().clear();
+		}
+	}
+
+	static int &depth() {
+		static thread_local int value = 0;
+		return value;
+	}
+
+	static std::deque<CharString> &strings() {
+		static thread_local std::deque<CharString> value;
+		return value;
+	}
+};
 
 // Returns the process-wide C ABI used by compiled C++ script libraries.
 const CppScriptAPI *cppscript_get_runtime_api();
 
 // Convert between the stable C ABI and Godot's Variant representation.
-struct Variant;
+class Variant;
 Variant cppscript_variant_from_c(const CppScriptVariant &p_variant);
 void cppscript_variant_to_c(const Variant &p_variant, CppScriptVariant *r_variant);
 

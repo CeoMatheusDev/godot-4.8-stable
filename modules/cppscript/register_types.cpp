@@ -46,12 +46,12 @@
 #endif
 
 #include "core/config/project_settings.h"
-#include "servers/display/display_server.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
+#include "servers/display/display_server.h"
 
 static CppScriptLanguage *script_language_cpp = nullptr;
 static Ref<ResourceFormatLoaderCppScript> resource_loader_cpp;
@@ -93,8 +93,6 @@ void initialize_cppscript_module(ModuleInitializationLevel p_level) {
 		GLOBAL_DEF("cppscript/compiler/warnings_as_errors", false);
 		GLOBAL_DEF("cppscript/compiler/sdk_full_api", true);
 		GLOBAL_DEF("cppscript/hot_reload/enabled", true);
-		GLOBAL_DEF("cppscript/hot_reload/preserve_state", false);
-		ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::BOOL, "cppscript/hot_reload/preserve_state", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT));
 		GLOBAL_DEF("cppscript/editor/semantic_completion", true);
 		GLOBAL_DEF("cppscript/debug/enable_breakpoints", true);
 		GLOBAL_DEF("cppscript/export/enable_all_targets", true);

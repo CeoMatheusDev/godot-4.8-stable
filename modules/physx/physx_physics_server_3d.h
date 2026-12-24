@@ -38,6 +38,7 @@
 #include "physx_soft_body_3d.h"
 
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
 struct PhysXArea3D;
@@ -356,6 +357,15 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	GDCLASS(PhysXPhysicsServer3D, PhysicsServer3D);
 
 	inline static PhysXPhysicsServer3D *singleton = nullptr;
+
+	// Debug counters, refreshed at the end of step() and read by the Performance monitors.
+	SafeNumeric<int> monitor_active_bodies;
+	SafeNumeric<int> monitor_collision_pairs;
+	bool monitors_registered = false;
+	void _register_debug_monitors();
+	void _unregister_debug_monitors();
+	static double _monitor_active_bodies();
+	static double _monitor_collision_pairs();
 
 	mutable RID_PtrOwner<PhysXSpace3D, true> space_owner;
 	mutable RID_PtrOwner<PhysXArea3D, true> area_owner;

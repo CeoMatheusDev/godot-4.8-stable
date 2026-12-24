@@ -41,6 +41,8 @@ TEST_FORCE_LINK(test_physx_physics_server_3d)
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
 
+#include "modules/physx/physx_project_settings.h"
+
 #include <cfloat>
 
 namespace TestPhysxPhysicsServer3D {
@@ -1459,6 +1461,9 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Resting bodies fall asleep and st
 }
 
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Bounce of both bodies adds up") {
+	// TGS restitution is only fully applied with enough substeps; the default of 8 loses about 40% of the rebound at 6 m/s.
+	const int old_pos_iters = PhysXProjectSettings::solver_position_iterations;
+	PhysXProjectSettings::solver_position_iterations = 16;
 	TestSpace space;
 	RID floor = space.body(PS3DE::BODY_MODE_STATIC, space.box(Vector3(5, 0.5, 5)), Vector3(0, -0.5, 0));
 	RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5), Vector3(0, 2.5, 0));
@@ -1477,6 +1482,7 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Bounce of both bodies adds up") {
 	space.server->body_set_param(floor, PS3DE::BODY_PARAM_BOUNCE, -0.5);
 	space.step(300);
 	CHECK(space.transform(body).origin.y < 0.55);
+	PhysXProjectSettings::solver_position_iterations = old_pos_iters;
 }
 
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Hinge joints use the angles of the other backends") {
@@ -1831,6 +1837,22 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] New spaces use the project settin
 	}
 	settings->set_setting("physics/3d/solver/solver_iterations", old_iterations);
 	settings->set_setting("physics/3d/sleep_threshold_linear", old_threshold);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] GPU dynamics request falls back to CPU dynamics") {
+	// This build has no CUDA context, so the request must not break scene creation: bodies still simulate.
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	const Variant old_gpu = settings->get_setting("physics/physx_3d/enable_gpu_dynamics");
+	settings->set_setting("physics/physx_3d/enable_gpu_dynamics", true);
+	{
+		// Default gravity (-10 on Y): after 30 steps the sphere must have fallen clearly below its start height.
+		TestSpace space;
+		RID falling = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5), Vector3(0, 10, 0));
+		space.step(30);
+		Transform3D transform = space.server->body_get_state(falling, PS3DE::BODY_STATE_TRANSFORM);
+		CHECK(transform.origin.y < 9.5);
+	}
+	settings->set_setting("physics/physx_3d/enable_gpu_dynamics", old_gpu);
 }
 
 } // namespace TestPhysxPhysicsServer3D

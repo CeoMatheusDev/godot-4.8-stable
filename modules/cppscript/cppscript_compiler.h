@@ -107,9 +107,32 @@ public:
 	const String &get_path() const { return library_path; }
 };
 
+struct CppScriptBuildRecord {
+	String script_path;
+	bool success = false;
+	bool from_cache = false;
+	uint64_t duration_usec = 0;
+	String error;
+};
+
+struct CppScriptBuildStats {
+	uint64_t requests = 0;
+	uint64_t cache_hits = 0;
+	uint64_t failures = 0;
+	uint64_t last_duration_usec = 0;
+	uint64_t total_duration_usec = 0;
+};
+
 class CppScriptCompiler {
+	static CppScriptCompileResult _compile_uncached(const String &p_source, const String &p_script_path, bool p_force);
+
 public:
 	static CppScriptCompileResult compile(const String &p_source, const String &p_script_path, bool p_force = false);
+	// Build telemetry: every compile() request is timed and kept in a bounded history.
+	static CppScriptBuildStats get_build_stats();
+	static Vector<CppScriptBuildRecord> get_build_history();
+	static double monitor_last_compile_ms();
+	static double monitor_failed_compiles();
 	static int clear_cache();
 	static void store_validation_result(const String &p_script_path, const String &p_source, const CppScriptCompileResult &p_result);
 	static bool get_validation_result(const String &p_script_path, const String &p_source, CppScriptCompileResult &r_result);
