@@ -77,7 +77,9 @@ class CppScript : public Script {
 	Error _reload(bool p_keep_state, bool p_report_errors);
 
 protected:
+#ifdef TOOLS_ENABLED
 	void _placeholder_erased(PlaceHolderScriptInstance *p_placeholder) override;
+#endif
 	static void _bind_methods();
 
 public:
