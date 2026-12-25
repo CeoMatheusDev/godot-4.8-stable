@@ -477,6 +477,7 @@ public:
 	void release_joint(PhysXJoint3D *p_joint);
 	void update_dirty_joints();
 	void release_joints_for_body(PhysXBody3D *p_body);
+	void forget_joints_for_body(PhysXBody3D *p_body);
 	HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> compute_area_overlaps(PhysXArea3D *p_area, bool p_include_areas);
 	void fire_area_monitoring(PhysXArea3D *p_area, const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> &p_current);
 

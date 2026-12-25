@@ -53,11 +53,18 @@ Verified and **not** a defect (recorded to avoid re-investigating):
 2. **Contact-modify resolution.** `PhysXContactModifyCallback` now owns a `PhysXPhysicsServer3D *server`
    (assigned in the server constructor) and resolves both actors through `body_from_actor()`; null actors and
    null server are skipped. Same guard added to `PhysXSimulationFilterCallback::pairFound`.
-3. **Joint lifetime.** `PhysXJoint3D` gained `body_a_missing` / `body_b_missing`.
-   `release_joints_for_body()` snapshots the joint set, marks the side whose body died, releases the
-   `PxJoint`, drops the joint from `dirty_joints`, and `update_joint()` refuses to build anything for a joint
-   with a missing side; `set_joint_bodies()` clears both flags, so re-configuring the joint with a valid body
-   works again. `free_body()` now calls `release_joints_for_body()` directly (covers actorless bodies).
+3. **Joint lifetime.** `PhysXJoint3D` gained `body_a_missing` / `body_b_missing`, and the two reasons a joint
+   can be detached are now separate functions:
+   - `release_joints_for_body()` keeps its original meaning: the actor of the body is replaced (mode or scale
+     change) or the body leaves the space, so the joints are only released and queued as dirty and are rebuilt
+     for the actor that comes next.
+   - `forget_joints_for_body()` (new) is the permanent case, called from `free_body()`. It snapshots the joint
+     set, marks the side whose body died, releases the `PxJoint`, drops the joint from `dirty_joints` and
+     clears the body's joint set; `update_joint()` refuses to build anything for a joint with a missing side.
+     `set_joint_bodies()` clears both flags, so re-configuring the joint with a valid body works again.
+   Marking the flags inside `release_joints_for_body()` was the first attempt and it broke a working case:
+   `remove_body_actor()` (mode changes) and a scale change in `body_set_state()` call that function too, so a
+   body switched to static and back lost its joint permanently. The unit tests caught it (see §4).
 4. **Destructor / `finish()`.** `~PhysXPhysicsServer3D()` calls the (now idempotent) `finish()`.
    `finish()` clears every registration container, resets `stepping`/`flushing_queries`/`doing_sync`, and
    prints `ERR_PRINT` if `space_owner.get_rid_count() > 0` after teardown instead of hiding a leak.
@@ -94,29 +101,63 @@ Files changed: `modules/physx/SCsub`, `physx_globals.cpp`, `physx_physics_server
 
 ## 3. Tests
 
-Added to `tests/scene/test_physx_physics_server_3d.cpp` (now 50 cases):
+Added to `tests/scene/test_physx_physics_server_3d.cpp` (now 51 cases):
 
 - `A joint never rebinds to a body that recycles a freed RID` — pins a dynamic body with a static anchor,
   frees the anchor, creates a replacement (the RID owner recycles the freed RID), asserts the body falls,
-  then re-creates the joint against the replacement and asserts it holds again.
+  then re-creates the joint against the replacement and asserts it holds again. The body sleeps disabled,
+  because releasing a joint does not wake a sleeping body and the falling has to be observable.
 - `Process info reports the counters of the last completed step` — two falling bodies in an active space,
   one step, then asserts `INFO_ACTIVE_OBJECTS >= 2` and that `INFO_COLLISION_PAIRS` is readable.
+- `Angular and time-before-sleep space parameters reach PhysX` (Wave 2) — see the Wave 2 section.
 
-Both compile cleanly (`-fsyntax-only`, full engine include set). They were **not executed**: this sandbox has
-no `scons`, no prebuilt `bin/`, 2 cores and 3 GB RAM, which is far below what a Godot 4.8 + vendored PhysX
-build needs. Commands to run them on a real machine:
-
-```bash
-scons platform=linuxbsd target=editor tests=yes -j"$(nproc)"
-./bin/godot.linuxbsd.editor.x86_64 --test --test-case="*PhysX*"
-```
+All of them are executed as part of `--test --test-case="*PhysX*"`, see §4.
 
 ---
 
 ## 4. Validation performed
 
-Environment: `g++ 13` only (no SCons, no clang, no prebuilt engine, no CUDA). Validation therefore targeted
-the parts that do not need a full engine build.
+### 4.1 Full engine build and test run (both waves)
+
+The fork was built end to end and the tests were executed, so the results below are measured, not inferred.
+
+```bash
+# throwaway copy of the tree, SCons 4.11.1, g++ 13, 2 cores / 4 GB RAM
+scons platform=linuxbsd target=editor tests=yes x11=no wayland=no vulkan=no opengl3=no \
+      alsa=no pulseaudio=no udev=no dbus=no speechd=no accesskit=no -j2
+./bin/godot.linuxbsd.editor.x86_64 --headless --test --test-case="*PhysX*"
+./bin/godot.linuxbsd.editor.x86_64 --headless --test              # whole suite
+bash modules/cppscript/tests/run.sh bin/godot.linuxbsd.editor.x86_64
+```
+
+- **Build:** 3302 objects, `EXIT=0`, no warnings from the modules. The vendored PhysX TUs link with the two
+  OmniPVD files added in Wave 1 (`nm` audit above predicted exactly this).
+- **PhysX suite:** `51 test cases | 51 passed | 0 failed`, `962 assertions | 962 passed`. Run twice: once with
+  the Wave 1 + Wave 2 code, and once with the pre-wave tree to confirm the tests themselves are stable
+  (`48 cases | 48 passed` before this branch's test file is used, `51` with it).
+- **Whole suite:** `1505 test cases | 1504 passed | 1 failed`, `530460 assertions | 530459 passed`. The single
+  failure is `[PCKPacker] Pack a PCK file with some files and directories` (`f->get_length() <= 27000` measured
+  33176): it packs `misc/logo/*.png` from the repository and depends on the size of those assets plus the
+  compression settings of the build, and it is not reachable from `modules/physx` or `modules/cppscript`.
+  Everything else, including all 51 PhysX cases, passes.
+- **CppScript:** `bash modules/cppscript/tests/run.sh` prints `CppScript integration test: PASS` (it compiles
+  the test project, runs it, reports a deliberately broken revision as an error and recompiles).
+- **Test fail->pass evidence for this branch:** the first executed run of the new code found two problems that
+  no amount of `-fsyntax-only` checking would have caught:
+  1. `Joints attach to the world and survive changes of their bodies` failed at the mode-change step, because
+     `release_joints_for_body()` was marking the joint dead while it is also used for temporary actor
+     replacement. Fixed by splitting it into `release_joints_for_body()` / `forget_joints_for_body()` (§2.3);
+     the case passes again.
+  2. The new sleep test asserted that a body translating at 3 m/s sleeps once the angular threshold is raised.
+     PhysX sleeps a body based on the *sum* of its motion over the whole sleep window
+     (`DySleep.cpp: updateWakeCounter()`), so a body that keeps moving at constant speed never sleeps no matter
+     how high the threshold is — the threshold only decides how much accumulated motion the window tolerates.
+     The assertion was rewritten around a slowly spinning body, which is the case the angular threshold really
+     decides (see the Wave 2 section).
+
+### 4.2 Static validation (kept from the first pass)
+
+Environment: `g++ 13`, no CUDA.
 
 1. **Every module TU compiles** (`-std=c++17 -Wall -Wextra -fsyntax-only`, full engine include set plus the
    generated headers): `physx_physics_server_3d`, `physx_direct_space_state_3d`, `physx_direct_body_state_3d`,
@@ -132,8 +173,8 @@ the parts that do not need a full engine build.
 4. **Module → SDK boundary.** The 7 module objects were added to the same symbol audit: 0 unresolved
    `physx::*` symbols.
 
-Not validated here (needs the real build environment): runtime behaviour of the two new tests, TSan/ASan runs,
-Windows/macOS/Android/iOS builds, and the GPU (`physx_gpu=yes`) configuration.
+Not validated here: TSan/ASan runs, Windows/macOS/Android/iOS builds, and the GPU (`physx_gpu=yes`)
+configuration.
 
 ---
 
@@ -212,10 +253,23 @@ whether the entry point exists. Two checks were run first:
 4. `space_set_param()` re-applies the sleep thresholds for all three parameters, and the README now describes
    what the code actually does.
 
-New test: `Angular and time-before-sleep space parameters reach PhysX` — four spaces in zero gravity check
-that (a) a body translating at 3 m/s sleeps once the angular threshold is raised to 10, (b) the same body with
-the default thresholds stays awake, (c) a motionless body stays awake when the time before sleep is 5 s, and
-(d) sleeps when it is 0.05 s.
+5. **What PhysX's sleep test actually is** (`thirdparty/physx/physx/source/lowleveldynamics/src/DySleep.cpp`,
+   `updateWakeCounter()`): inside the last `0.2 s` of the wake counter PhysX *accumulates* the linear and angular
+   velocity of every frame of that window and compares the resulting energy per mass against
+   `sleepThreshold * (1 + countedInteractions)`. A body that keeps moving at constant speed therefore never
+   sleeps, however large the threshold is — the threshold only decides how much accumulated motion the window
+   tolerates. This is why the space parameters are documented as a mapping onto a single energy threshold and
+   not as per-body velocity limits.
+
+New test: `Angular and time-before-sleep space parameters reach PhysX` — four spaces in zero gravity check that
+(a) a slowly spinning body (1 rad/s, no linear velocity) sleeps once
+`SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD` is 6 (PhysX threshold `0.5 * 6² = 18`), (b) the same spin
+with the default thresholds stays awake (`0.5 * 0.1²`), (c) a motionless body stays awake while
+`SPACE_PARAM_BODY_TIME_TO_SLEEP` is 5 s, and (d) sleeps once those 5 s have passed — while the same body with
+the *default* wake counter sleeps within the first two seconds of its own space. Point (a) is the case the
+angular parameter really decides; the first version of the test asserted that a body translating at 3 m/s
+sleeps once the angular threshold is raised, which PhysX cannot do (see 5.) and which the executed run
+rejected.
 
 ## 2. Re-audited and found correct (Wave 1 backlog entries that were wrong)
 
@@ -256,5 +310,5 @@ already correct; they are recorded here so nobody "fixes" working code later.
 
 - All 7 module TUs plus the extended test file compile cleanly with `-fsyntax-only -Wall -Wextra` (full engine
   include set). The vendored SDK was not touched in Wave 2.
-- The new test was **not executed** (no SCons/engine binary in this sandbox); the commands are the same as in
-  §4 of the Wave 1 report.
+- Built and executed: see §4.1 of the Wave 1 report. `51 test cases | 51 passed`, `962 assertions | 962 passed`
+  for `--test-case="*PhysX*"`, and the new sleep test passes in all four of its spaces.

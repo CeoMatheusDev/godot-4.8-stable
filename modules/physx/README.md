@@ -64,7 +64,7 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 - **Filtering:** one matching mask is sufficient (Godot semantics).
 - **Conveyor:** constant velocities for static/kinematic bodies.
 - **Callbacks:** `force_integration` / `state` callbacks only for simulated bodies.
-- **Sleep:** the space parameters (`physics/3d/sleep_threshold_linear`, `physics/3d/sleep_threshold_angular`, `physics/3d/time_before_sleep`) are applied. PhysX has a single mass-normalized kinetic energy threshold, so the linear and angular speeds are combined into the energy of the larger one (`PxRigidDynamic::setSleepThreshold`); `time_before_sleep` drives the wake counter, the only per-actor "stay awake" control. The PhysX-specific `physics/physx_3d/sleep_*` settings override the space parameters when set above 0.
+- **Sleep:** the space parameters (`physics/3d/sleep_threshold_linear`, `physics/3d/sleep_threshold_angular`, `physics/3d/time_before_sleep`) are applied. PhysX has a single mass-normalized kinetic energy threshold, so the linear and angular speeds are combined into the energy of the larger one (`PxRigidDynamic::setSleepThreshold`); `time_before_sleep` drives the wake counter, the only per-actor "stay awake" control. The PhysX-specific `physics/physx_3d/sleep_*` settings override the space parameters when set above 0. Note that PhysX accumulates the motion of the last part of the wake counter into one energy value before it sleeps a body, so the thresholds decide how much accumulated motion is tolerated, not a per-frame velocity limit: a body that keeps moving at constant speed never sleeps.
 
 ### Areas (`PhysicsArea3D`)
 
@@ -235,7 +235,7 @@ These are the gaps in this build. Each one is either a missing build or a missin
 | PhysX vehicle SDK | Not compiled: the vendored SDK snapshot is missing the steering submodule entirely (`include/vehicle/steering/` does not exist, while public headers include it), so the Vehicle API cannot build. `VehicleBody3D` runs on Godot's raycast-wheel model. Dropping in the missing upstream steering files and removing `PX_PHYSICS_NO_VEHICLE_API` from `SCsub` re-enables it. |
 | Soft-body self-collision | Spatial-hash broadphase (near-linear in node count), on by default. Opt out with `physics/physx_3d/enable_soft_body_self_collision = false`. |
 | Debug UI | Three custom monitors (active bodies, collision pairs, active transforms). No contact, sleep or vehicle panel. `INFO_ISLAND_COUNT` stays 0: PhysX does not expose solver islands. |
-| Tests | `tests/scene/test_physx_physics_server_3d.cpp` (50 cases) covers scene/body/shape lifecycle, collisions, queries, joints, areas, removal during simulation and shutdown. Run it with `./bin/godot.linuxbsd.editor.x86_64 --test --test-case="*PhysX*"`. The vendored PhysX source list is audited against the built objects (see `AUDIT_WAVE1.md`); no benchmark numbers are published. |
+| Tests | `tests/scene/test_physx_physics_server_3d.cpp` (51 cases) covers scene/body/shape lifecycle, collisions, queries, joints, areas, removal during simulation and shutdown. Run it with `./bin/godot.linuxbsd.editor.x86_64 --test --test-case="*PhysX*"`: 51/51 pass on a headless `target=editor tests=yes` build. The vendored PhysX source list is audited against the built objects (see `AUDIT_WAVE1.md`); no benchmark numbers are published. |
 
 ---
 

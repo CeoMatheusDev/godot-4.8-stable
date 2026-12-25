@@ -3013,12 +3013,19 @@ void PhysXPhysicsServer3D::set_joint_bodies(PhysXJoint3D *p_joint, RID p_body_a,
 }
 
 void PhysXPhysicsServer3D::release_joints_for_body(PhysXBody3D *p_body) {
-	// The joint outlives its body (Godot keeps the RID, and a joint with a missing body simply
-	// stops working), but the side that lost its body has to be remembered: RIDs are recycled by
-	// RID_PtrOwner, so a leftover RID would otherwise silently bind the joint to whatever body
-	// gets that RID next. The joints also stop being retried by update_dirty_joints().
-	// Copy first: release_joint() only touches the joint and the dirty set, but freeing a body
-	// must not depend on that, and the set is walked more than once below.
+	// The joints keep working: the actor of this body is replaced (mode or scale change) or the body
+	// leaves its space for a while, and the joints are rebuilt for the actor that comes next.
+	// release_joint() only touches the joint and the dirty set, so walking the set is safe.
+	for (PhysXJoint3D *joint : p_body->joints) {
+		release_joint(joint);
+	}
+}
+
+void PhysXPhysicsServer3D::forget_joints_for_body(PhysXBody3D *p_body) {
+	// The body is destroyed, while Godot keeps the joint RID and a joint with a missing body simply
+	// stops working. The side that lost its body has to be remembered though: RID_PtrOwner recycles
+	// RIDs, so a kept RID would silently bind the joint to whatever body gets that RID next. The
+	// joints also stop being retried, since update_dirty_joints() only walks the dirty ones.
 	LocalVector<PhysXJoint3D *> affected;
 	affected.reserve(p_body->joints.size());
 	for (PhysXJoint3D *joint : p_body->joints) {
@@ -3034,6 +3041,8 @@ void PhysXPhysicsServer3D::release_joints_for_body(PhysXBody3D *p_body) {
 		release_joint(joint);
 		dirty_joints.erase(joint);
 	}
+	// The body has no joints left to report, otherwise remove_body_actor() queues them again.
+	p_body->joints.clear();
 }
 
 // Creates the PhysX joint, or applies the current parameters to it. Returns false while that is not possible.
@@ -3678,8 +3687,8 @@ void PhysXPhysicsServer3D::free_body(PhysXBody3D *p_body) {
 		}
 	}
 	// A body without an actor (never added to a space) still owns joint references, so the
-	// joints are detached here instead of relying on remove_body_actor() for it.
-	release_joints_for_body(p_body);
+	// joints are forgotten here instead of relying on remove_body_actor() for it.
+	forget_joints_for_body(p_body);
 	remove_body_actor(p_body);
 	if (p_body->space != nullptr) {
 		p_body->space->bodies.erase(p_body);

@@ -96,7 +96,8 @@ following were traced end to end:
 
 ## 4. Validation performed
 
-Environment: `g++ 13` only (no SCons, no prebuilt engine). Therefore:
+Environment: `g++ 13` for the static pass below; the runtime pass in point 3 was then executed on a full
+`target=editor tests=yes` build of this tree.
 
 1. `cppscript_language.cpp`, `cppscript.cpp`, `cppscript_compiler.cpp`, `cppscript_instance.cpp`,
    `cppscript_runtime_api.cpp`, `cppscript_resource_format.cpp`, `register_types.cpp` and the four
@@ -106,10 +107,18 @@ Environment: `g++ 13` only (no SCons, no prebuilt engine). Therefore:
    `CPPSCRIPT_IMPLEMENT_LIBRARY` translation unit, plus the two real script sources shipped in
    `modules/cppscript/tests/project/` (`player.cpp`, `secondary.cpp`), compile cleanly with
    `-Wall -Wextra` after the `api_storage()` and `-Wparentheses` changes.
-3. No CppScript runtime test could be executed: `modules/cppscript/tests/run.sh` needs a built editor binary
-   plus a host `g++` toolchain driving the module itself, which this sandbox cannot produce. **No test result
-   is claimed for this module in Wave 1.** The existing suite (`tests/run.sh`, `tests/export.sh`,
-   `tests/project/*`) was left untouched rather than extended with cases that could not be run.
+3. **The runtime suite was executed** on a full engine build of this tree:
+
+   ```
+   $ bash modules/cppscript/tests/run.sh bin/godot.linuxbsd.editor.x86_64
+   ERROR: CppScript compilation failed for 'res://player.cpp': Line 58, column 1: 'invalid' does not name a type
+   CppScript integration test: PASS
+   ```
+
+   The error line is the test's own deliberately broken revision (it checks that a failed compile is reported
+   and does not disturb the loaded library); the script exits with `PASS`. This covers compile, load, run, a
+   failed reload, hot reload and the `prune_cache()` call the editor plugin now makes at startup. The existing
+   suite (`tests/run.sh`, `tests/export.sh`, `tests/project/*`) was left untouched.
 
 Commands for a real environment:
 

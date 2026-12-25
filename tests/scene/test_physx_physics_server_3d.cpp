@@ -1854,24 +1854,25 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Closed soft bodies are inflated b
 }
 
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Angular and time-before-sleep space parameters reach PhysX") {
-	// Zero gravity: the bodies only move because of the velocity the test sets, so the sleep test is
-	// decided by the thresholds alone.
+	// Zero gravity, so only the thresholds decide when the bodies sleep. PhysX sums up the motion of
+	// the whole sleep window into one energy value, so a body that keeps travelling never sleeps; a
+	// body that only spins slowly is the case in which the angular threshold decides.
 	{
 		TestSpace space{ Vector3() };
 		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
-		space.set_velocity(body, Vector3(3, 0, 0));
-		// A generous angular threshold raises the single PhysX energy threshold above the kinetic
-		// energy of the translation, which is the only way to express the Godot parameter.
-		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD, 10.0);
-		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD) == real_t(10.0));
+		space.server->body_set_state(body, PS3DE::BODY_STATE_ANGULAR_VELOCITY, Vector3(0, 1, 0));
+		// Godot has a linear and an angular velocity threshold, PhysX a single energy per mass: the
+		// larger of the two speeds is the one that decides whether the body may sleep.
+		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD, 6.0);
+		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD) == real_t(6.0));
 		space.step(120);
 		CHECK(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
 	}
 	{
-		// The same motion with the default thresholds must stay awake.
+		// The same spin with the default thresholds must stay awake.
 		TestSpace space{ Vector3() };
 		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
-		space.set_velocity(body, Vector3(3, 0, 0));
+		space.server->body_set_state(body, PS3DE::BODY_STATE_ANGULAR_VELOCITY, Vector3(0, 1, 0));
 		space.step(120);
 		CHECK_FALSE(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
 	}
@@ -1883,6 +1884,9 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Angular and time-before-sleep spa
 		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP) == real_t(5.0));
 		space.step(120);
 		CHECK_FALSE(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+		// ... and it sleeps once that time has passed.
+		space.step(190);
+		CHECK(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
 	}
 	{
 		// ... and a short one lets it sleep well within the same amount of simulated time.
@@ -1935,14 +1939,17 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] A joint never rebinds to a body t
 	TestSpace space;
 	RID box = space.box(Vector3(0.25, 0.25, 0.25));
 	RID body = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, 4, 0));
-	// Created outside TestSpace::body() because the test frees it itself.
+	// Falling has to be observable below, and a joint release does not wake a sleeping body.
+	space.server->body_set_state(body, PS3DE::BODY_STATE_CAN_SLEEP, false);
+	// Created outside TestSpace::body() because the test frees it itself. The anchor sits at the
+	// world pin point, so its local offset is the origin; the body hangs from its top face.
 	RID anchor = space.server->body_create();
 	space.server->body_set_mode(anchor, PS3DE::BODY_MODE_STATIC);
 	space.server->body_set_state(anchor, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 5, 0)));
 	space.server->body_set_space(anchor, space.space);
 	RID joint = space.server->joint_create();
 	space.objects.push_back(joint);
-	space.server->joint_make_pin(joint, anchor, Vector3(0, 5, 0), body, Vector3(0, 1, 0));
+	space.server->joint_make_pin(joint, anchor, Vector3(), body, Vector3(0, 1, 0));
 	space.step(30);
 	CHECK(space.transform(body).origin.y > 3.5);
 
@@ -1954,7 +1961,7 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] A joint never rebinds to a body t
 	CHECK(space.transform(body).origin.y < 1.0);
 
 	// Reconfiguring the joint works again with the replacement body.
-	space.server->joint_make_pin(joint, replacement, Vector3(0, 5, 0), body, Vector3(0, 1, 0));
+	space.server->joint_make_pin(joint, replacement, Vector3(), body, Vector3(0, 1, 0));
 	space.server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 4, 0)));
 	space.step(30);
 	CHECK(space.transform(body).origin.y > 3.5);
