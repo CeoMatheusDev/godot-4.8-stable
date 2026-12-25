@@ -132,9 +132,10 @@ bash modules/cppscript/tests/run.sh bin/godot.linuxbsd.editor.x86_64
 
 - **Build:** 3302 objects, `EXIT=0`, no warnings from the modules. The vendored PhysX TUs link with the two
   OmniPVD files added in Wave 1 (`nm` audit above predicted exactly this).
-- **PhysX suite:** `51 test cases | 51 passed | 0 failed`, `962 assertions | 962 passed`. Run twice: once with
-  the Wave 1 + Wave 2 code, and once with the pre-wave tree to confirm the tests themselves are stable
-  (`48 cases | 48 passed` before this branch's test file is used, `51` with it).
+- **PhysX suite:** `51 test cases | 51 passed | 0 failed`, `962 assertions | 962 passed`. Three runs were used
+  to separate regressions from test bugs: pre-wave tree + pre-wave tests → `48 | 48 passed`; this branch's module
+  code + pre-wave tests → `48 | 47 passed` (the one failure being the joint regression below, i.e. the module
+  code was at fault); final tree → `51 | 51 passed`.
 - **Whole suite:** `1505 test cases | 1504 passed | 1 failed`, `530460 assertions | 530459 passed`. The single
   failure is `[PCKPacker] Pack a PCK file with some files and directories` (`f->get_length() <= 27000` measured
   33176): it packs `misc/logo/*.png` from the repository and depends on the size of those assets plus the
