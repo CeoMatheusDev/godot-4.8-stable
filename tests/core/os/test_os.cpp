@@ -33,6 +33,7 @@
 TEST_FORCE_LINK(test_os)
 
 #include "core/os/os.h"
+#include "core/version.h"
 
 namespace TestOS {
 
@@ -150,6 +151,44 @@ TEST_CASE("[OS] Feature tags") {
 			"The binary has the \"template_release\" feature tag.");
 #endif // DEBUG_ENABLED
 #endif // TOOLS_ENABLED
+}
+
+TEST_CASE("[OS] Wasp Engine branding keeps Godot compatibility") {
+	// Display branding: the user-visible engine name is Wasp Engine.
+	CHECK_MESSAGE(
+			String(GODOT_VERSION_NAME) == "Wasp Engine",
+			"The display engine name should be \"Wasp Engine\".");
+	CHECK_MESSAGE(
+			String(GODOT_VERSION_FULL_NAME).begins_with("Wasp Engine v4.8."),
+			"The full engine name should carry the Wasp branding and the 4.8 version.");
+
+	// Compatibility locks: these are on-disk/API surfaces, not branding.
+	// `short_name` staying "godot" keeps user:// and editor data paths
+	// identical to Godot 4.x, so existing projects and saves keep working.
+	CHECK_MESSAGE(
+			String(GODOT_VERSION_SHORT_NAME) == "godot",
+			"The short engine name must stay \"godot\" for path compatibility.");
+#if defined(WINDOWS_ENABLED) || defined(MACOS_ENABLED)
+	CHECK_MESSAGE(
+			OS::get_singleton()->get_godot_dir_name() == "Godot",
+			"The engine path component should stay \"Godot\" on Windows/macOS.");
+#else
+	CHECK_MESSAGE(
+			OS::get_singleton()->get_godot_dir_name() == "godot",
+			"The engine path component should stay \"godot\".");
+#endif
+
+	// Script-visible version information stays numeric and Godot 4.8-shaped.
+	const Dictionary version_info = Engine::get_singleton()->get_version_info();
+	CHECK_MESSAGE(
+			int(version_info["major"]) == 4,
+			"The engine major version should stay 4.");
+	CHECK_MESSAGE(
+			int(version_info["minor"]) == 8,
+			"The engine minor version should stay 8.");
+	CHECK_MESSAGE(
+			String(version_info["string"]).begins_with("4.8-"),
+			"The engine version string should stay in the Godot 4.8 format.");
 }
 
 TEST_CASE("[OS] Process ID") {

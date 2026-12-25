@@ -113,6 +113,9 @@ enum BodyParameter {
 	BODY_PARAM_ANGULAR_DAMP_MODE,
 	BODY_PARAM_LINEAR_DAMP,
 	BODY_PARAM_ANGULAR_DAMP,
+	// Per-body solver iteration overrides (0 = inherit space/project defaults).
+	BODY_PARAM_SOLVER_ITERATIONS,
+	BODY_PARAM_SOLVER_VELOCITY_ITERATIONS,
 	BODY_PARAM_MAX,
 };
 

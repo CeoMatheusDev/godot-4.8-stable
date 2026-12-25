@@ -51,6 +51,8 @@
 namespace physx {
 class PxFoundation;
 class PxPhysics;
+class PxCudaContextManager;
+class PxPvd;
 struct PxCookingParams;
 } // namespace physx
 
@@ -93,9 +95,21 @@ _FORCE_INLINE_ Basis physx_capsule_fix_basis() {
 	return Basis(Vector3(0, 1, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1));
 }
 
+// Per-axis magnitude of a basis scale. Godot's get_scale() can be negative for mirrored bases.
+_FORCE_INLINE_ Vector3 physx_abs_scale(const Basis &p_basis) {
+	const Vector3 s = p_basis.get_scale();
+	return Vector3(Math::abs(s.x), Math::abs(s.y), Math::abs(s.z));
+}
+
 bool physx_initialize();
 void physx_deinitialize();
 
 physx::PxFoundation *physx_get_foundation();
 physx::PxPhysics *physx_get_physics();
 const physx::PxCookingParams *physx_get_cooking_params();
+// Non-null only when physics/physx_3d/pvd_enable was set at startup and the
+// connection to the PhysX Visual Debugger application succeeded.
+physx::PxPvd *physx_get_pvd();
+// Non-null only in physx_gpu=yes builds when physics/physx_3d/enable_gpu_dynamics
+// was set at startup and a CUDA context could be created.
+physx::PxCudaContextManager *physx_get_cuda_context_manager();

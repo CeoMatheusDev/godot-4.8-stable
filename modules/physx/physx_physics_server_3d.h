@@ -35,8 +35,10 @@
 #include "geometry/PxHeightFieldGeometry.h"
 #include "geometry/PxTriangleMeshGeometry.h"
 #include "physx_globals.h"
+#include "physx_soft_body_3d.h"
 
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
 struct PhysXArea3D;
@@ -45,8 +47,8 @@ class PhysXDirectBodyState3D;
 class PhysXDirectSpaceState3D;
 struct PhysXJoint3D;
 class PhysXPhysicsServer3D;
+struct PhysXJoint3D;
 struct PhysXShape3D;
-struct PhysXSoftBody3D;
 struct PhysXSpace3D;
 
 struct PhysXShape3D {
@@ -70,14 +72,20 @@ struct PhysXShape3D {
 	physx::PxGeometry *geometry = nullptr;
 
 	physx::PxConvexMesh *convex_mesh = nullptr;
+	// Unit-scale hull approximating a sphere or capsule, used under non-uniform scale.
+	physx::PxConvexMesh *proxy_mesh = nullptr;
 	physx::PxTriangleMesh *triangle_mesh = nullptr;
 	physx::PxHeightField *heightfield = nullptr;
-	real_t heightfield_offset_y = 0.0;
+	// Offset of the PhysX heightfield origin (a corner) from the shape origin (the center).
+	Vector3 heightfield_offset;
 
 	HashSet<PhysXBody3D *> users_bodies;
 	HashSet<PhysXArea3D *> users_areas;
 
 	~PhysXShape3D() {
+		if (proxy_mesh != nullptr) {
+			proxy_mesh->release();
+		}
 		if (convex_mesh != nullptr) {
 			convex_mesh->release();
 		}
@@ -98,6 +106,10 @@ struct PhysXShapeAttachment {
 	uint64_t geometry_generation = 0;
 };
 
+// Geometry for `p_shape` at a world scale. Returns the shape's own geometry when the scale is identity.
+// Otherwise the scaled geometry is stored in `r_holder` and returned. Returns nullptr when unavailable.
+const physx::PxGeometry *physx_scaled_geometry(PhysXShape3D *p_shape, const Vector3 &p_scale, physx::PxGeometryHolder &r_holder);
+
 struct PhysXContact3D {
 	RID collider_rid;
 	ObjectID collider_id;
@@ -108,36 +120,48 @@ struct PhysXContact3D {
 	Vector3 impulse;
 	Vector3 local_velocity;
 	Vector3 collider_velocity;
+	real_t depth = 0.0;
 };
 
 struct PhysXBody3D {
 	RID rid;
 	PhysXSpace3D *space = nullptr;
-	PS3DE::BodyMode mode = PS3DE::BODY_MODE_STATIC;
+	PS3DE::BodyMode mode = PS3DE::BODY_MODE_RIGID;
 	physx::PxRigidActor *actor = nullptr;
 	physx::PxMaterial *material = nullptr;
 	Vector<PhysXShapeAttachment> shapes;
 
 	Transform3D transform;
+	// Absolute scale of the owner transform. PhysX poses are rigid, so this scale is applied to the geometry.
+	Vector3 world_scale = Vector3(1, 1, 1);
 	Transform3D prev_transform;
+	// A kinematic transform that was not simulated yet.
 	bool transform_dirty = false;
+	// The pending kinematic transform was already applied to the actor for the sake of queries.
+	bool transform_committed = false;
+	// For static and kinematic bodies these are the constant velocities, which push other bodies
+	// without moving the body itself.
 	Vector3 linear_velocity;
 	Vector3 angular_velocity;
-	Vector3 kinematic_velocity;
+	// Velocities a kinematic body gets from its motion.
+	Vector3 kinematic_linear_velocity;
+	Vector3 kinematic_angular_velocity;
 	bool sleeping = false;
 	bool can_sleep = true;
 
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
-	real_t collision_priority = 0.0;
+	real_t collision_priority = 1.0;
 	uint32_t user_flags = 0;
 	bool ray_pickable = true;
 
 	real_t bounce = 0.0;
 	real_t friction = 1.0;
 	real_t mass = 1.0;
-	real_t inertia = 0.0;
+	// Components that are not positive are computed from the shapes.
+	Vector3 inertia;
 	Vector3 center_of_mass;
+	bool custom_center_of_mass = false;
 	real_t gravity_scale = 1.0;
 	int linear_damp_mode = 0;
 	int angular_damp_mode = 0;
@@ -147,9 +171,16 @@ struct PhysXBody3D {
 	real_t total_linear_damp = 0.0;
 	real_t total_angular_damp = 0.0;
 	bool total_environment_valid = false;
+	// Last step in which the body was simulated, and whether its state still has to be synchronized.
+	uint64_t active_step = 0;
+	uint64_t contacts_step = 0;
+	bool sync_queued = false;
 
 	bool continuous_cd = false;
 	uint32_t axis_locks = 0;
+	// Per-body solver iteration overrides; 0 means "inherit space/project defaults".
+	int solver_position_iterations = 0;
+	int solver_velocity_iterations = 0;
 
 	Vector3 constant_force;
 	Vector3 constant_torque;
@@ -163,8 +194,12 @@ struct PhysXBody3D {
 	ObjectID instance_id;
 
 	HashSet<RID> collision_exceptions;
+	HashSet<PhysXJoint3D *> joints;
 	Vector<PhysXContact3D> contacts;
 	PhysXDirectBodyState3D *direct_state = nullptr;
+
+	bool is_dynamic() const { return mode == PS3DE::BODY_MODE_RIGID || mode == PS3DE::BODY_MODE_RIGID_LINEAR; }
+	bool has_surface_velocity() const { return !is_dynamic() && (linear_velocity != Vector3() || angular_velocity != Vector3()); }
 };
 
 struct PhysXAreaEvent {
@@ -206,6 +241,8 @@ struct PhysXArea3D {
 	Vector<PhysXShapeAttachment> shapes;
 
 	Transform3D transform;
+	// Absolute scale of the area transform, applied to the geometry like bodies.
+	Vector3 world_scale = Vector3(1, 1, 1);
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
 	bool monitorable = true;
@@ -222,9 +259,17 @@ struct PhysXArea3D {
 	int angular_damp_override_mode = PS3DE::AREA_SPACE_OVERRIDE_DISABLED;
 	real_t angular_damp = 0.0;
 	real_t priority = 0.0;
+	// Only affects soft bodies.
+	PhysXWind3D wind;
 
 	Callable monitor_callback;
 	Callable area_monitor_callback;
+	// A monitor callback was installed while the area may already overlap bodies; the next step
+	// reports what is inside once (queries and shape refreshes only run on the stepping thread).
+	bool seed_pending = false;
+	// What has been reported to Godot for this area: body overlaps maintained from the trigger pairs
+	// of the scene, area overlaps from the post-step query. Kept so a repeated report is not sent
+	// twice and so a pair that PhysX drops silently is still reported as removed.
 	HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> overlapping;
 };
 
@@ -236,10 +281,23 @@ struct PhysXSpace3D {
 	HashMap<PS3DE::SpaceParameter, real_t> params;
 	HashSet<PhysXBody3D *> bodies;
 	HashSet<PhysXArea3D *> areas;
+	HashSet<PhysXSoftBody3D *> soft_bodies;
 	PhysXDirectSpaceState3D *direct_state = nullptr;
 	int debug_max_contacts = 0;
+	// Written by the stepping thread and read from space_get_contacts(); the mutex only
+	// covers the swap of a finished frame, so the contact collection itself is unlocked.
+	Mutex debug_contacts_mutex;
 	Vector<Vector3> debug_contacts;
 	int contact_pairs_last_step = 0;
+	int active_transforms_last_step = 0;
+	// Kinematic bodies with a transform that the scene does not know about yet.
+	HashSet<PhysXBody3D *> pending_kinematics;
+	// Kinematic bodies that were moved by the last step.
+	HashSet<PhysXBody3D *> moving_kinematics;
+	uint64_t step_count = 0;
+	// Bodies simulated by the last step, and bodies whose state callbacks have to be called.
+	LocalVector<RID> active_bodies;
+	LocalVector<RID> sync_bodies;
 };
 
 struct PhysXJoint3D {
@@ -247,8 +305,13 @@ struct PhysXJoint3D {
 	PS3DE::JointType type = PS3DE::JOINT_TYPE_PIN;
 	RID body_a;
 	RID body_b;
+	// Set when the body behind the RID was destroyed (its RID could later be reused by an
+	// unrelated body). A joint with a missing body stays detached until it is configured
+	// again, which is why the side is remembered instead of only clearing the RID.
+	bool body_a_missing = false;
+	bool body_b_missing = false;
 	int solver_priority = 1;
-	bool disable_collisions = false;
+	bool disable_collisions = true;
 	HashMap<int, real_t> params;
 	HashMap<int, bool> flags;
 	Vector3 local_a;
@@ -256,34 +319,23 @@ struct PhysXJoint3D {
 	Transform3D local_frame_a;
 	Transform3D local_frame_b;
 	Quaternion angular_target_rotation;
-	bool dirty = true;
+	bool has_angular_target_rotation = false;
 	physx::PxJoint *px_joint = nullptr;
-};
-
-struct PhysXSoftBody3D {
-	RID rid;
-	ObjectID instance_id;
-	PhysXSpace3D *space = nullptr;
-	RID mesh;
-	Transform3D transform;
-	uint32_t collision_layer = 1;
-	uint32_t collision_mask = 1;
-	bool ray_pickable = true;
-	HashSet<RID> collision_exceptions;
-	real_t total_mass = 1.0;
-	real_t linear_stiffness = 1.0;
-	real_t shrinking_factor = 0.0;
-	real_t pressure_coefficient = 0.0;
-	real_t damping_coefficient = 0.0;
-	real_t drag_coefficient = 0.0;
-	int simulation_precision = 0;
-	// TODO(physx): SoftBody3D simulation via PhysX deformables is a loose end.
 };
 
 struct PhysXContactEvent {
 	PhysXBody3D *body = nullptr;
 	PhysXContact3D contact;
-	bool first_contact_in_pair = false;
+};
+
+// A raw trigger pair as reported by PhysX, kept until the actors and shapes are resolved on the
+// stepping thread right after fetchResults().
+struct PhysXTriggerEvent {
+	physx::PxActor *area_actor = nullptr;
+	physx::PxActor *other_actor = nullptr;
+	physx::PxShape *area_shape = nullptr;
+	physx::PxShape *other_shape = nullptr;
+	bool enter = false;
 };
 
 class PhysXSimulationEventCallback final : public physx::PxSimulationEventCallback {
@@ -291,7 +343,9 @@ public:
 	PhysXPhysicsServer3D *server = nullptr;
 
 	void onContact(const physx::PxContactPairHeader &p_pair_header, const physx::PxContactPair *p_pairs, physx::PxU32 p_nb_pairs) override;
-	void onTrigger(physx::PxTriggerPair *p_pairs, physx::PxU32 p_count) override {}
+	// Area monitoring: physx_filter_shader() accepts every pair that has an area on one side and
+	// flags it as a trigger, so PhysX reports the body overlap changes of Godot's areas here.
+	void onTrigger(physx::PxTriggerPair *p_pairs, physx::PxU32 p_count) override;
 	void onWake(physx::PxActor **p_actors, physx::PxU32 p_count) override {}
 	void onSleep(physx::PxActor **p_actors, physx::PxU32 p_count) override {}
 	void onAdvance(const physx::PxRigidBody *const *p_body_buffer, const physx::PxTransform *p_pose_buffer, const physx::PxU32 p_nb_bodies) override {}
@@ -307,6 +361,17 @@ public:
 	bool statusChange(physx::PxU64 &p_pair_id, physx::PxPairFlags &p_pair_flags, physx::PxFilterFlags &p_filter_flags) override { return false; }
 };
 
+// Applies the contact behavior PhysX cannot express with materials and pair flags alone.
+class PhysXContactModifyCallback final : public physx::PxContactModifyCallback, public physx::PxCCDContactModifyCallback {
+public:
+	// Used to resolve the actors of a pair through the server tables instead of casting the
+	// actor user data, which is a body for one kind of actor and an area for the other.
+	PhysXPhysicsServer3D *server = nullptr;
+
+	void onContactModify(physx::PxContactModifyPair *const p_pairs, physx::PxU32 p_count) override;
+	void onCCDContactModify(physx::PxContactModifyPair *const p_pairs, physx::PxU32 p_count) override { onContactModify(p_pairs, p_count); }
+};
+
 struct PhysXQueryFilterCallback final : public physx::PxQueryFilterCallback {
 	PhysXPhysicsServer3D *server = nullptr;
 	HashSet<physx::PxActor *> exclude_actors;
@@ -315,6 +380,8 @@ struct PhysXQueryFilterCallback final : public physx::PxQueryFilterCallback {
 	bool collide_with_areas = false;
 	bool pick_ray = false;
 	bool overlap_mode = false;
+	// Skips solid shapes that contain the origin of a ray.
+	bool ignore_initial_overlaps = false;
 
 	physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData &p_filter_data, const physx::PxShape *p_shape, const physx::PxRigidActor *p_actor, physx::PxHitFlags &p_query_flags) override;
 	physx::PxQueryHitType::Enum postFilter(const physx::PxFilterData &p_filter_data, const physx::PxQueryHit &p_hit, const physx::PxShape *p_shape, const physx::PxRigidActor *p_actor) override;
@@ -325,6 +392,22 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 
 	inline static PhysXPhysicsServer3D *singleton = nullptr;
 
+	// Debug counters, refreshed at the end of step() and read by the Performance monitors.
+	SafeNumeric<int> monitor_active_bodies;
+	SafeNumeric<int> monitor_collision_pairs;
+	SafeNumeric<int> monitor_active_transforms;
+	bool monitors_registered = false;
+	void _register_debug_monitors();
+	// Walks the owned structures. Only called from the stepping thread; get_process_info()
+	// returns the counters cached at the end of step() because the monitors are sampled from
+	// the main thread.
+	int _count_active_objects() const;
+	int _count_collision_pairs() const;
+	void _unregister_debug_monitors();
+	static double _monitor_active_bodies();
+	static double _monitor_collision_pairs();
+	static double _monitor_active_transforms();
+
 	mutable RID_PtrOwner<PhysXSpace3D, true> space_owner;
 	mutable RID_PtrOwner<PhysXArea3D, true> area_owner;
 	mutable RID_PtrOwner<PhysXBody3D, true> body_owner{ 65536, 1048576 };
@@ -334,7 +417,8 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 
 	HashSet<PhysXSpace3D *> active_spaces;
 	HashSet<PhysXSpace3D *> all_spaces;
-	HashSet<PhysXJoint3D *> all_joints;
+	// Joints that have to be created or updated before the next step.
+	HashSet<PhysXJoint3D *> dirty_joints;
 	HashSet<PhysXShape3D *> dirty_shapes;
 	Vector<PhysXAreaEvent> pending_area_events;
 	HashMap<physx::PxActor *, PhysXBody3D *> actor_to_body;
@@ -342,16 +426,23 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	HashMap<physx::PxScene *, PhysXSpace3D *> scene_to_space;
 
 	bool active = true;
-	bool flushing_queries = false;
+	// Read from the main thread (is_stepping(), is_flushing_queries()) while the physics thread
+	// may be inside step()/flush_queries(), so these are atomic flags instead of plain booleans.
+	SafeFlag flushing_queries;
 	bool doing_sync = false;
-	bool stepping = false;
+	SafeFlag stepping;
 	real_t last_step = 0.0;
 
 	physx::PxDefaultCpuDispatcher *dispatcher = nullptr;
 	PhysXSimulationEventCallback *event_callback = nullptr;
 	PhysXSimulationFilterCallback *filter_callback = nullptr;
-	Mutex contact_events_mutex;
-	Vector<PhysXContactEvent> contact_events;
+	PhysXContactModifyCallback *contact_modify_callback = nullptr;
+	// Triggers never create contacts, so all of them share one material.
+	physx::PxMaterial *trigger_material = nullptr;
+	// Contacts reported by the space that is being stepped.
+	LocalVector<PhysXContactEvent> contact_events;
+	// Trigger pairs reported by the step that just finished, resolved by apply_trigger_events().
+	LocalVector<PhysXTriggerEvent> trigger_events;
 
 public:
 	// Helpers shared with the direct-state implementations.
@@ -359,6 +450,7 @@ public:
 	PhysXArea3D *get_area(RID p_rid) const { return area_owner.get_or_null(p_rid); }
 	PhysXSpace3D *get_space(RID p_rid) const { return space_owner.get_or_null(p_rid); }
 	PhysXShape3D *get_shape(RID p_rid) const { return shape_owner.get_or_null(p_rid); }
+	bool is_stepping() const { return stepping.is_set(); }
 	RID resolve_area_rid(RID p_rid) const;
 	Transform3D get_body_transform(PhysXBody3D *p_body) const;
 	Vector3 get_body_linear_velocity(PhysXBody3D *p_body) const;
@@ -366,10 +458,10 @@ public:
 	Vector3 get_body_velocity_at_point(PhysXBody3D *p_body, const Vector3 &p_global_point) const;
 	int find_body_shape_index(PhysXBody3D *p_body, physx::PxShape *p_px_shape) const;
 	int find_area_shape_index(PhysXArea3D *p_area, physx::PxShape *p_px_shape) const;
-	Transform3D shape_world_transform(PhysXShape3D *p_shape, const Transform3D &p_owner_transform, const Transform3D &p_attachment_transform) const;
+	Vector3 get_body_center_of_mass_offset(const PhysXBody3D *p_body) const;
 	bool build_shape_geometry(PhysXShape3D *p_shape);
 	void release_shape_meshes(PhysXShape3D *p_shape);
-	physx::PxShape *create_px_shape(PhysXShape3D *p_shape, physx::PxMaterial *p_material, bool p_trigger);
+	physx::PxShape *create_px_shape(PhysXShape3D *p_shape, physx::PxMaterial *p_material, bool p_trigger, const Vector3 &p_scale = Vector3(1, 1, 1));
 	Transform3D attachment_local_transform(PhysXShape3D *p_shape, const Transform3D &p_attachment_transform) const;
 	void attach_shape_to_actor(PhysXBody3D *p_body, int p_index);
 	void attach_shape_to_actor(PhysXArea3D *p_area, int p_index);
@@ -381,22 +473,40 @@ public:
 	void remove_area_actor(PhysXArea3D *p_area);
 	void apply_body_material(PhysXBody3D *p_body);
 	void apply_body_filter_data(PhysXBody3D *p_body);
+	void apply_body_sleep_threshold(PhysXBody3D *p_body);
+	void reset_body_filtering(PhysXBody3D *p_body);
 	void apply_area_filter_data(PhysXArea3D *p_area);
 	void reset_body_mass_properties(PhysXBody3D *p_body);
 	void refresh_dirty_shapes();
 	void ensure_space_scene(PhysXSpace3D *p_space);
 	void update_space_gravity(PhysXSpace3D *p_space);
 	Vector3 get_space_gravity(PhysXSpace3D *p_space) const;
+	Vector3 get_area_gravity(const PhysXArea3D *p_area, const Vector3 &p_position) const;
 	void invalidate_space_environment(PhysXSpace3D *p_space);
 	void commit_pending_transforms(PhysXSpace3D *p_space);
 	void call_body_queries(PhysXBody3D *p_body);
+	void step_soft_bodies(PhysXSpace3D *p_space, real_t p_step);
+	void step_kinematic_body(PhysXBody3D *p_body, real_t p_step);
+	void collect_active_bodies(PhysXSpace3D *p_space);
 	void step_space(PhysXSpace3D *p_space, real_t p_step);
-	void rebuild_joint(PhysXJoint3D *p_joint);
+	void set_joint_bodies(PhysXJoint3D *p_joint, RID p_body_a, RID p_body_b);
+	bool update_joint(PhysXJoint3D *p_joint);
 	void release_joint(PhysXJoint3D *p_joint);
-	void rebuild_dirty_joints();
+	void update_dirty_joints();
 	void release_joints_for_body(PhysXBody3D *p_body);
+	void forget_joints_for_body(PhysXBody3D *p_body);
 	HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> compute_area_overlaps(PhysXArea3D *p_area, bool p_include_areas);
-	void fire_area_monitoring(PhysXArea3D *p_area, const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> &p_current);
+	// Body overlaps arrive as trigger pairs (see physx_filter_shader()), area overlaps are still
+	// queried because PhysX never reports trigger/trigger pairs.
+	void queue_trigger_events(const physx::PxTriggerPair *p_pairs, physx::PxU32 p_count);
+	void apply_trigger_events(PhysXSpace3D *p_space);
+	void update_area_overlap(PhysXArea3D *p_area, PhysXBody3D *p_body, physx::PxShape *p_body_shape, physx::PxShape *p_area_shape, bool p_enter);
+	void queue_area_event(PhysXArea3D *p_area, const PhysXAreaOverlap &p_overlap, int p_status);
+	void seed_area_overlaps(PhysXArea3D *p_area);
+	void drop_area_reports(PhysXArea3D *p_area, bool p_is_area);
+	void invalidate_body_overlaps(PhysXBody3D *p_body, int p_shape_index, bool p_reseed);
+	void invalidate_area_overlaps(PhysXArea3D *p_area, int p_shape_index, bool p_reseed);
+	void poll_area_area_overlaps(PhysXSpace3D *p_space);
 
 	// Free helpers (also used through free_rid).
 	void free_space(PhysXSpace3D *p_space);
@@ -563,7 +673,7 @@ public:
 	PhysicsDirectBodyState3D *body_get_direct_state(RID p_body) override;
 	bool body_test_motion(RID p_body, const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult *r_result = nullptr) override;
 
-	// Soft body (state storage only in the MVP; see physx_soft_body TODO above).
+	// Soft body.
 	RID soft_body_create() override;
 	void soft_body_update_rendering_server(RID p_body, RequiredParam<PhysicsServer3DRenderingServerHandler> p_rendering_server_handler) override;
 	void soft_body_set_space(RID p_body, RID p_space) override;

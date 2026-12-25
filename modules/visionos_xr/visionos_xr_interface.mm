@@ -339,7 +339,7 @@ void VisionOSXRInterface::update_layer_renderer(cp_layer_renderer_t p_layer_rend
 Dictionary VisionOSXRInterface::get_system_info() {
 	Dictionary dict;
 
-	dict[SNAME("XRRuntimeName")] = String("Godot visionOS XR interface");
+	dict[SNAME("XRRuntimeName")] = String("Wasp visionOS XR interface");
 	dict[SNAME("XRRuntimeVersion")] = String("1.0");
 
 	return dict;

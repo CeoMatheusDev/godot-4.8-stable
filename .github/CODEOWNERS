@@ -251,18 +251,15 @@
 /modules/websocket/editor/                    @godotengine/network @godotengine/editor
 
 ## Physics
-/modules/godot_physics_2d/                    @godotengine/physics
-/modules/godot_physics_2d/**/*.py             @godotengine/physics @godotengine/buildsystem
-/modules/godot_physics_2d/**/SCsub            @godotengine/physics @godotengine/buildsystem
-/modules/godot_physics_3d/                    @godotengine/physics
-/modules/godot_physics_3d/**/*.py             @godotengine/physics @godotengine/buildsystem
-/modules/godot_physics_3d/**/SCsub            @godotengine/physics @godotengine/buildsystem
-/modules/jolt_physics/                        @godotengine/physics @godotengine/jolt-physics
-/modules/jolt_physics/**/*.py                 @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem
-/modules/jolt_physics/**/SCsub                @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem
 /modules/physx/                                @godotengine/physics
 /modules/physx/**/*.py                         @godotengine/physics @godotengine/buildsystem
 /modules/physx/**/SCsub                        @godotengine/physics @godotengine/buildsystem
+
+## CppScript
+/modules/cppscript/                             @CeoMatheusDev
+/modules/cppscript/**/*.py                      @CeoMatheusDev @godotengine/buildsystem
+/modules/cppscript/**/SCsub                     @CeoMatheusDev @godotengine/buildsystem
+/modules/cppscript/editor/                      @CeoMatheusDev @godotengine/editor
 
 ## Rendering
 /modules/glslang/                             @godotengine/rendering
@@ -525,4 +522,3 @@
 # Thirdparty
 
 /thirdparty/                                  @godotengine/buildsystem
-/thirdparty/jolt_physics/                     @godotengine/buildsystem @godotengine/jolt-physics

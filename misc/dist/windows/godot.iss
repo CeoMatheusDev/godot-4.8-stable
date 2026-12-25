@@ -1,6 +1,6 @@
-#define MyAppName "Godot Engine"
+#define MyAppName "Wasp Engine"
 #define MyAppVersion "4.8"
-#define MyAppPublisher "Godot Engine contributors"
+#define MyAppPublisher "Wasp Engine contributors (based on Godot Engine)"
 #define MyAppURL "https://godotengine.org/"
 #define MyAppExeName "godot.exe"
 
@@ -15,10 +15,10 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-AppComments=Godot Engine editor
+AppComments=Wasp Engine editor
 ChangesEnvironment=yes
 DefaultDirName={localappdata}\Godot
-DefaultGroupName=Godot Engine
+DefaultGroupName=Wasp Engine
 AllowNoIcons=yes
 UninstallDisplayIcon={app}\{#MyAppExeName}
 #ifdef App32Bit
@@ -37,7 +37,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "modifypath"; Description: "Add Godot to PATH environment variable"
+Name: "modifypath"; Description: "Add the godot binary to PATH environment variable"
 
 [Files]
 Source: "{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion

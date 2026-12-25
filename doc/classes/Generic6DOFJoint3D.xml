@@ -69,7 +69,6 @@
 			<param index="0" name="target_rotation" type="Quaternion" />
 			<description>
 				Sets the target angular orientation as a body-space quaternion describing the desired orientation of body B relative to body A. Replaces any previously set target and supersedes [constant PARAM_ANGULAR_SPRING_EQUILIBRIUM_POINT] until [method clear_angular_target_rotation] is called.
-				[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 			</description>
 		</method>
 		<method name="set_flag_x">
@@ -118,15 +117,12 @@
 	<members>
 		<member name="angular_drive_x/torque_limit" type="float" setter="set_param_x" getter="get_param_x" default="3.4028235e+38">
 			The maximum torque the joint can apply around the X angular axis. Used by both the spring drive and the angular motor; supersedes [member angular_motor_x/force_limit] when explicitly set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</member>
 		<member name="angular_drive_y/torque_limit" type="float" setter="set_param_y" getter="get_param_y" default="3.4028235e+38">
 			The maximum torque the joint can apply around the Y angular axis. Used by both the spring drive and the angular motor; supersedes [member angular_motor_y/force_limit] when explicitly set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</member>
 		<member name="angular_drive_z/torque_limit" type="float" setter="set_param_z" getter="get_param_z" default="3.4028235e+38">
 			The maximum torque the joint can apply around the Z angular axis. Used by both the spring drive and the angular motor; supersedes [member angular_motor_z/force_limit] when explicitly set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</member>
 		<member name="angular_limit_x/damping" type="float" setter="set_param_x" getter="get_param_x" default="1.0">
 			The amount of rotational damping across the X axis.
@@ -254,15 +250,12 @@
 		</member>
 		<member name="linear_drive_x/force_limit" type="float" setter="set_param_x" getter="get_param_x" default="3.4028235e+38">
 			The maximum force the joint can apply along the X linear axis. Used by both the spring drive and the linear motor; supersedes [member linear_motor_x/force_limit] when explicitly set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</member>
 		<member name="linear_drive_y/force_limit" type="float" setter="set_param_y" getter="get_param_y" default="3.4028235e+38">
 			The maximum force the joint can apply along the Y linear axis. Used by both the spring drive and the linear motor; supersedes [member linear_motor_y/force_limit] when explicitly set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</member>
 		<member name="linear_drive_z/force_limit" type="float" setter="set_param_z" getter="get_param_z" default="3.4028235e+38">
 			The maximum force the joint can apply along the Z linear axis. Used by both the spring drive and the linear motor; supersedes [member linear_motor_z/force_limit] when explicitly set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</member>
 		<member name="linear_limit_x/damping" type="float" setter="set_param_x" getter="get_param_x" default="1.0">
 			The amount of damping that happens at the X motion.
@@ -434,12 +427,10 @@
 		<constant name="PARAM_LINEAR_DRIVE_FORCE_LIMIT" value="22" enum="Param">
 			The maximum force the joint can apply along this linear axis.
 			Used by both the spring drive and the linear motor; supersedes [constant PARAM_LINEAR_MOTOR_FORCE_LIMIT] when set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</constant>
 		<constant name="PARAM_ANGULAR_DRIVE_TORQUE_LIMIT" value="23" enum="Param">
 			The maximum torque the joint can apply around this angular axis.
 			Used by both the spring drive and the angular motor; supersedes [constant PARAM_ANGULAR_MOTOR_FORCE_LIMIT] when set.
-			[b]Note:[/b] PhysX. Other 3D physics backends may ignore (PhysX) this value.
 		</constant>
 		<constant name="PARAM_MAX" value="24" enum="Param">
 			Represents the size of the [enum Param] enum.

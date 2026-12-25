@@ -1,0 +1,14 @@
+#!/usr/bin/env python
+from misc.utility.scons_hints import *
+
+Import("env")
+Import("env_modules")
+
+env_cppscript = env_modules.Clone()
+
+env_cppscript.Prepend(CPPPATH=["#modules/cppscript", "#modules/cppscript/include"])
+
+env_cppscript.add_source_files(env.modules_sources, "*.cpp")
+
+if env.editor_build:
+    env_cppscript.add_source_files(env.modules_sources, "editor/*.cpp")
