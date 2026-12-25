@@ -70,6 +70,7 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 
 - Static trigger actors; gravity/damping overrides applied in **descending priority** with Godot `combine/replace` stop semantics.
 - Directional & point gravity (inverse-square falloff), per-area transforms, `monitorable`, body/area overlap callbacks.
+- Body overlaps come from PhysX trigger pairs (`onTrigger`), so a step costs nothing for areas that only monitor bodies. Area to area overlaps still need a query per area with an area monitor callback, because PhysX does not report trigger/trigger pairs at all.
 
 ### Queries (`PhysicsDirectSpaceState3D`)
 
@@ -235,7 +236,7 @@ These are the gaps in this build. Each one is either a missing build or a missin
 | PhysX vehicle SDK | Not compiled: the vendored SDK snapshot is missing the steering submodule entirely (`include/vehicle/steering/` does not exist, while public headers include it), so the Vehicle API cannot build. `VehicleBody3D` runs on Godot's raycast-wheel model. Dropping in the missing upstream steering files and removing `PX_PHYSICS_NO_VEHICLE_API` from `SCsub` re-enables it. |
 | Soft-body self-collision | Spatial-hash broadphase (near-linear in node count), on by default. Opt out with `physics/physx_3d/enable_soft_body_self_collision = false`. |
 | Debug UI | Three custom monitors (active bodies, collision pairs, active transforms). No contact, sleep or vehicle panel. `INFO_ISLAND_COUNT` stays 0: PhysX does not expose solver islands. |
-| Tests | `tests/scene/test_physx_physics_server_3d.cpp` (51 cases) covers scene/body/shape lifecycle, collisions, queries, joints, areas, removal during simulation and shutdown. Run it with `./bin/godot.linuxbsd.editor.x86_64 --test --test-case="*PhysX*"`: 51/51 pass on a headless `target=editor tests=yes` build. The vendored PhysX source list is audited against the built objects (see `AUDIT_WAVE1.md`); no benchmark numbers are published. |
+| Tests | `tests/scene/test_physx_physics_server_3d.cpp` (54 cases) covers scene/body/shape lifecycle, collisions, queries, joints, areas, removal during simulation and shutdown. Run it with `./bin/godot.linuxbsd.editor.x86_64 --test --test-case="*PhysX*"`: 54/54 pass on a headless `target=editor tests=yes` build. The vendored PhysX source list is audited against the built objects (see `AUDIT_WAVE1.md`); no benchmark numbers are published. |
 
 ---
 

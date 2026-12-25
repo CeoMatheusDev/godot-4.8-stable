@@ -46,9 +46,24 @@
 namespace {
 
 physx::PxFilterFlags physx_filter_shader(physx::PxFilterObjectAttributes p_attributes0, physx::PxFilterData p_filter_data0, physx::PxFilterObjectAttributes p_attributes1, physx::PxFilterData p_filter_data1, physx::PxPairFlags &p_pair_flags, const void *p_constant_block, physx::PxU32 p_constant_block_size) {
-	// Areas find their overlaps with scene queries, so trigger pairs are never needed.
-	if (physx::PxFilterObjectIsTrigger(p_attributes0) || physx::PxFilterObjectIsTrigger(p_attributes1)) {
+	const bool trigger0 = physx::PxFilterObjectIsTrigger(p_attributes0);
+	const bool trigger1 = physx::PxFilterObjectIsTrigger(p_attributes1);
+	if (trigger0 && trigger1) {
+		// PhysX does not report trigger/trigger pairs at all (PxShape.h, eTRIGGER_SHAPE), so area to
+		// area monitoring queries the scene instead of waiting for events nothing would send.
 		return physx::PxFilterFlag::eKILL;
+	}
+	if (trigger0 || trigger1) {
+		// Godot's areas are trigger shapes: accepting the pair and flagging it as a trigger is what
+		// makes PhysX report its enter/leave events through onTrigger(). The mask of the area decides,
+		// the same rule the query filter applies, so monitoring and overlap queries agree.
+		const physx::PxU32 area_mask = trigger0 ? p_filter_data0.word1 : p_filter_data1.word1;
+		const physx::PxU32 other_layer = trigger0 ? p_filter_data1.word0 : p_filter_data0.word0;
+		if ((area_mask & other_layer) == 0) {
+			return physx::PxFilterFlag::eKILL;
+		}
+		p_pair_flags = physx::PxPairFlag::eTRIGGER_DEFAULT;
+		return physx::PxFilterFlag::eDEFAULT;
 	}
 	// One matching mask is enough for a pair to collide. The body whose mask does not match is not
 	// affected by the collision, which is decided by the filter callback.
@@ -263,6 +278,7 @@ void PhysXPhysicsServer3D::finish() {
 	// managed to outlive its teardown path.
 	pending_area_events.clear();
 	contact_events.clear();
+	trigger_events.clear();
 	dirty_joints.clear();
 	dirty_shapes.clear();
 	actor_to_body.clear();
@@ -796,6 +812,9 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXBody3D *p_body, int p_inde
 	ERR_FAIL_INDEX(p_index, p_body->shapes.size());
 	PhysXShapeAttachment &attachment = p_body->shapes.write[p_index];
 	if (attachment.px_shape != nullptr) {
+		// Replacing the PhysX shape drops its trigger pairs without a lost touch, so the overlaps of
+		// this shape are reported as removed and the ones that remain are reported again afterwards.
+		invalidate_body_overlaps(p_body, p_index, true);
 		p_body->actor->detachShape(*attachment.px_shape);
 		attachment.px_shape->release();
 		attachment.px_shape = nullptr;
@@ -829,6 +848,7 @@ void PhysXPhysicsServer3D::attach_shape_to_actor(PhysXArea3D *p_area, int p_inde
 	ERR_FAIL_INDEX(p_index, p_area->shapes.size());
 	PhysXShapeAttachment &attachment = p_area->shapes.write[p_index];
 	if (attachment.px_shape != nullptr) {
+		invalidate_area_overlaps(p_area, p_index, true);
 		p_area->actor->detachShape(*attachment.px_shape);
 		attachment.px_shape->release();
 		attachment.px_shape = nullptr;
@@ -1048,6 +1068,9 @@ void PhysXPhysicsServer3D::remove_body_actor(PhysXBody3D *p_body) {
 	if (p_body->actor == nullptr) {
 		return;
 	}
+	// The trigger pairs of the actor die with it, so the areas that reported it are told that the
+	// overlaps are gone.
+	invalidate_body_overlaps(p_body, -1, false);
 	// Release any PhysX joint referencing this actor before the actor itself goes away.
 	release_joints_for_body(p_body);
 	// Preserve the current transform/velocities on the Godot-side state.
@@ -1093,6 +1116,7 @@ void PhysXPhysicsServer3D::remove_area_actor(PhysXArea3D *p_area) {
 	if (p_area->actor == nullptr) {
 		return;
 	}
+	invalidate_area_overlaps(p_area, -1, false);
 	detach_all_shapes(p_area);
 	if (p_area->space != nullptr && p_area->space->scene != nullptr) {
 		p_area->space->scene->removeActor(*p_area->actor);
@@ -1701,6 +1725,7 @@ void PhysXPhysicsServer3D::area_remove_shape(RID p_area, int p_shape_idx) {
 	PhysXArea3D *area = area_owner.get_or_null(p_area);
 	ERR_FAIL_NULL(area);
 	ERR_FAIL_INDEX(p_shape_idx, area->shapes.size());
+	invalidate_area_overlaps(area, -1, true);
 	PhysXShapeAttachment &attachment = area->shapes.write[p_shape_idx];
 	if (attachment.px_shape != nullptr) {
 		if (area->actor != nullptr) {
@@ -1926,12 +1951,18 @@ void PhysXPhysicsServer3D::area_set_monitor_callback(RID p_area, const Callable 
 	PhysXArea3D *area = area_owner.get_or_null(p_area);
 	ERR_FAIL_NULL(area);
 	area->monitor_callback = p_callback;
+	// Nothing was delivered to the old callback and a new one does not see the pairs that already
+	// exist, so the body overlaps are dropped and the next step reports the ones that are inside.
+	drop_area_reports(area, false);
+	area->seed_pending = p_callback.is_valid();
 }
 
 void PhysXPhysicsServer3D::area_set_area_monitor_callback(RID p_area, const Callable &p_callback) {
 	PhysXArea3D *area = area_owner.get_or_null(p_area);
 	ERR_FAIL_NULL(area);
 	area->area_monitor_callback = p_callback;
+	// Area overlaps are polled after every step, so the next step reports what overlaps again.
+	drop_area_reports(area, true);
 }
 
 void PhysXPhysicsServer3D::area_set_ray_pickable(RID p_area, bool p_enable) {
@@ -2086,6 +2117,9 @@ void PhysXPhysicsServer3D::body_remove_shape(RID p_body, int p_shape_idx) {
 	PhysXBody3D *body = body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(body);
 	ERR_FAIL_INDEX(p_shape_idx, body->shapes.size());
+	// Every later index shifts, so all recorded overlaps of the body are dropped and rebuilt by the
+	// reseed of the next step instead of keeping an index that now names another shape.
+	invalidate_body_overlaps(body, -1, true);
 	PhysXShapeAttachment &attachment = body->shapes.write[p_shape_idx];
 	if (attachment.px_shape != nullptr) {
 		if (body->actor != nullptr) {
@@ -3670,22 +3704,8 @@ void PhysXPhysicsServer3D::free_shape(PhysXShape3D *p_shape) {
 
 void PhysXPhysicsServer3D::free_body(PhysXBody3D *p_body) {
 	ERR_FAIL_NULL(p_body);
-	// Bodies can be moved between spaces while areas still hold last-step overlap
-	// snapshots. Remove references globally so freeing the body cannot leave a stale
-	// pointer for the next monitoring flush in its former space.
-	for (PhysXSpace3D *space : all_spaces) {
-		for (PhysXArea3D *area : space->areas) {
-			Vector<PhysXAreaOverlap> removals;
-			for (const PhysXAreaOverlap &overlap : area->overlapping) {
-				if (!overlap.is_area && overlap.other == p_body) {
-					removals.push_back(overlap);
-				}
-			}
-			for (const PhysXAreaOverlap &overlap : removals) {
-				area->overlapping.erase(overlap);
-			}
-		}
-	}
+	// The overlaps of the body are dropped (and reported as removed) by remove_body_actor(), which
+	// also covers a body that was moved to another space while areas still hold overlap snapshots.
 	// A body without an actor (never added to a space) still owns joint references, so the
 	// joints are forgotten here instead of relying on remove_body_actor() for it.
 	forget_joints_for_body(p_body);
@@ -3713,21 +3733,8 @@ void PhysXPhysicsServer3D::free_body(PhysXBody3D *p_body) {
 
 void PhysXPhysicsServer3D::free_area(PhysXArea3D *p_area) {
 	ERR_FAIL_NULL(p_area);
-	// As with bodies, another area may have moved to a different space since its
-	// last overlap snapshot. Prune all snapshots before releasing this pointer.
-	for (PhysXSpace3D *space : all_spaces) {
-		for (PhysXArea3D *area : space->areas) {
-			Vector<PhysXAreaOverlap> removals;
-			for (const PhysXAreaOverlap &overlap : area->overlapping) {
-				if (overlap.is_area && overlap.other == p_area) {
-					removals.push_back(overlap);
-				}
-			}
-			for (const PhysXAreaOverlap &overlap : removals) {
-				area->overlapping.erase(overlap);
-			}
-		}
-	}
+	// As with bodies, remove_area_actor() drops the overlap snapshots of every area that mentions
+	// this one, including the areas in another space.
 	remove_area_actor(p_area);
 	if (p_area->space != nullptr) {
 		p_area->space->areas.erase(p_area);
@@ -4025,43 +4032,199 @@ HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> PhysXPhysicsServer3D::compute_
 	return result;
 }
 
-void PhysXPhysicsServer3D::fire_area_monitoring(PhysXArea3D *p_area, const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> &p_current) {
-	auto enqueue = [this, p_area](int p_status, const PhysXAreaOverlap &p_overlap) {
-		PhysXAreaEvent event;
-		event.area_rid = p_area->rid;
-		event.status = p_status;
-		event.other_shape = p_overlap.other_shape;
-		event.self_shape = p_overlap.self_shape;
-		event.is_area = p_overlap.is_area;
-		if (!p_overlap.is_area) {
-			PhysXBody3D *other_body = static_cast<PhysXBody3D *>(p_overlap.other);
-			if (other_body == nullptr) {
-				return;
-			}
-			event.other_rid = other_body->rid;
-			event.other_instance_id = other_body->instance_id;
-		} else {
-			PhysXArea3D *other_area = static_cast<PhysXArea3D *>(p_overlap.other);
-			if (other_area == nullptr) {
-				return;
-			}
-			event.other_rid = other_area->rid;
-			event.other_instance_id = other_area->instance_id;
+void PhysXPhysicsServer3D::queue_trigger_events(const physx::PxTriggerPair *p_pairs, physx::PxU32 p_count) {
+	for (physx::PxU32 i = 0; i < p_count; i++) {
+		const physx::PxTriggerPair &pair = p_pairs[i];
+		if (pair.flags.isSet(physx::PxTriggerPairFlag::eREMOVED_SHAPE_TRIGGER) || pair.flags.isSet(physx::PxTriggerPairFlag::eREMOVED_SHAPE_OTHER)) {
+			// Reported because a shape is going away: whoever removed the shape already invalidated
+			// the overlap, so this report is stale.
+			continue;
 		}
-		pending_area_events.push_back(event);
-	};
+		if (pair.triggerActor == nullptr || pair.otherActor == nullptr || pair.triggerShape == nullptr || pair.otherShape == nullptr) {
+			continue;
+		}
+		PhysXTriggerEvent event;
+		event.area_actor = pair.triggerActor;
+		event.other_actor = pair.otherActor;
+		event.area_shape = pair.triggerShape;
+		event.other_shape = pair.otherShape;
+		event.enter = pair.status == physx::PxPairFlag::eNOTIFY_TOUCH_FOUND;
+		trigger_events.push_back(event);
+	}
+}
 
-	for (const PhysXAreaOverlap &overlap : p_current) {
-		if (!p_area->overlapping.has(overlap)) {
-			enqueue(PS3DE::AREA_BODY_ADDED, overlap);
+void PhysXPhysicsServer3D::apply_trigger_events(PhysXSpace3D *p_space) {
+	// Runs right after fetchResults(), still on the stepping thread, where the shapes of the pairs are
+	// still alive and the actor tables are safe to read.
+	for (const PhysXTriggerEvent &event : trigger_events) {
+		PhysXArea3D *area = area_from_actor(event.area_actor);
+		PhysXBody3D *body = body_from_actor(event.other_actor);
+		if (area == nullptr || body == nullptr || area->space != p_space) {
+			continue;
 		}
+		update_area_overlap(area, body, event.other_shape, event.area_shape, event.enter);
 	}
+	trigger_events.clear();
+}
+
+void PhysXPhysicsServer3D::update_area_overlap(PhysXArea3D *p_area, PhysXBody3D *p_body, physx::PxShape *p_body_shape, physx::PxShape *p_area_shape, bool p_enter) {
+	PhysXAreaOverlap overlap;
+	overlap.other = p_body;
+	overlap.is_area = false;
+	overlap.other_shape = find_body_shape_index(p_body, p_body_shape);
+	overlap.self_shape = find_area_shape_index(p_area, p_area_shape);
+	if (p_enter) {
+		// Godot reports every body the mask of the area accepts, whether or not the body would be
+		// affected by it, which is the rule the filter shader and the overlap query already apply.
+		if ((p_area->collision_mask & p_body->collision_layer) == 0 || p_area->overlapping.has(overlap)) {
+			return;
+		}
+		p_area->overlapping.insert(overlap);
+		queue_area_event(p_area, overlap, PS3DE::AREA_BODY_ADDED);
+	} else if (p_area->overlapping.erase(overlap)) {
+		// Leaving is reported even when the mask no longer matches: the object did overlap before.
+		queue_area_event(p_area, overlap, PS3DE::AREA_BODY_REMOVED);
+	}
+}
+
+void PhysXPhysicsServer3D::queue_area_event(PhysXArea3D *p_area, const PhysXAreaOverlap &p_overlap, int p_status) {
+	const Callable &callback = p_overlap.is_area ? p_area->area_monitor_callback : p_area->monitor_callback;
+	if (!callback.is_valid()) {
+		return;
+	}
+	PhysXAreaEvent event;
+	event.area_rid = p_area->rid;
+	event.status = p_status;
+	event.other_shape = p_overlap.other_shape;
+	event.self_shape = p_overlap.self_shape;
+	event.is_area = p_overlap.is_area;
+	if (p_overlap.is_area) {
+		PhysXArea3D *other_area = static_cast<PhysXArea3D *>(p_overlap.other);
+		if (other_area == nullptr) {
+			return;
+		}
+		event.other_rid = other_area->rid;
+		event.other_instance_id = other_area->instance_id;
+	} else {
+		PhysXBody3D *other_body = static_cast<PhysXBody3D *>(p_overlap.other);
+		if (other_body == nullptr) {
+			return;
+		}
+		event.other_rid = other_body->rid;
+		event.other_instance_id = other_body->instance_id;
+	}
+	// Delivered by flush_queries() on the main thread, like the contact and force callbacks.
+	pending_area_events.push_back(event);
+}
+
+void PhysXPhysicsServer3D::seed_area_overlaps(PhysXArea3D *p_area) {
+	// The trigger pair of a body is created with the actor, not with the callback, so a callback that
+	// is installed while bodies are already inside would never see their enter event. The current
+	// overlaps are reported once through the same bookkeeping the trigger events use.
+	const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> current = compute_area_overlaps(p_area, p_area->area_monitor_callback.is_valid());
+	for (const PhysXAreaOverlap &overlap : current) {
+		if (p_area->overlapping.has(overlap)) {
+			continue;
+		}
+		p_area->overlapping.insert(overlap);
+		queue_area_event(p_area, overlap, overlap.is_area ? PS3DE::AREA_BODY_ADDED : PS3DE::AREA_BODY_ADDED);
+	}
+}
+
+void PhysXPhysicsServer3D::drop_area_reports(PhysXArea3D *p_area, bool p_is_area) {
+	// Keeps the overlaps that belong to the other callback, so reinstalling one callback does not turn
+	// the objects that are inside into duplicates for the other one.
+	Vector<PhysXAreaOverlap> kept;
 	for (const PhysXAreaOverlap &overlap : p_area->overlapping) {
-		if (!p_current.has(overlap)) {
-			enqueue(PS3DE::AREA_BODY_REMOVED, overlap);
+		if (overlap.is_area != p_is_area) {
+			kept.push_back(overlap);
 		}
 	}
-	p_area->overlapping = p_current;
+	p_area->overlapping.clear();
+	for (const PhysXAreaOverlap &overlap : kept) {
+		p_area->overlapping.insert(overlap);
+	}
+}
+
+void PhysXPhysicsServer3D::invalidate_body_overlaps(PhysXBody3D *p_body, int p_shape_index, bool p_reseed) {
+	// PhysX drops the trigger pairs of an actor or a shape when they are rebuilt and does not report a
+	// lost touch for them, so the bookkeeping is dropped here and the removal is reported instead of
+	// waiting for a pair that never comes. A negative index invalidates every shape of the body; when
+	// the shapes are only rebuilt, p_reseed makes the areas report the ones that are still overlapping.
+	for (PhysXSpace3D *space : all_spaces) {
+		for (PhysXArea3D *area : space->areas) {
+			Vector<PhysXAreaOverlap> removals;
+			for (const PhysXAreaOverlap &overlap : area->overlapping) {
+				if (!overlap.is_area && overlap.other == p_body && (p_shape_index < 0 || overlap.other_shape == p_shape_index)) {
+					removals.push_back(overlap);
+				}
+			}
+			if (removals.is_empty()) {
+				continue;
+			}
+			for (const PhysXAreaOverlap &overlap : removals) {
+				area->overlapping.erase(overlap);
+				queue_area_event(area, overlap, PS3DE::AREA_BODY_REMOVED);
+			}
+			if (p_reseed) {
+				area->seed_pending = true;
+			}
+		}
+	}
+}
+
+void PhysXPhysicsServer3D::invalidate_area_overlaps(PhysXArea3D *p_area, int p_shape_index, bool p_reseed) {
+	// Same as invalidate_body_overlaps(), for an area: its own overlaps and the ones other areas
+	// reported for it.
+	for (PhysXSpace3D *space : all_spaces) {
+		for (PhysXArea3D *area : space->areas) {
+			Vector<PhysXAreaOverlap> removals;
+			for (const PhysXAreaOverlap &overlap : area->overlapping) {
+				const bool own = area == p_area && (p_shape_index < 0 || overlap.self_shape == p_shape_index);
+				const bool other_area_entry = overlap.is_area && overlap.other == p_area && (p_shape_index < 0 || overlap.other_shape == p_shape_index);
+				if (own || other_area_entry) {
+					removals.push_back(overlap);
+				}
+			}
+			if (removals.is_empty()) {
+				continue;
+			}
+			for (const PhysXAreaOverlap &overlap : removals) {
+				area->overlapping.erase(overlap);
+				queue_area_event(area, overlap, overlap.is_area ? PS3DE::AREA_BODY_REMOVED : PS3DE::AREA_BODY_REMOVED);
+			}
+			if (p_reseed) {
+				area->seed_pending = true;
+			}
+		}
+	}
+}
+
+void PhysXPhysicsServer3D::poll_area_area_overlaps(PhysXSpace3D *p_space) {
+	// PhysX never reports trigger/trigger pairs, so the area to area part of a monitoring callback
+	// still needs the post-step query. Only areas that read area overlaps pay for it.
+	for (PhysXArea3D *area : p_space->areas) {
+		if (area == p_space->default_area || area->space != p_space || !area->area_monitor_callback.is_valid()) {
+			continue;
+		}
+		const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> current = compute_area_overlaps(area, true);
+		for (const PhysXAreaOverlap &overlap : current) {
+			if (overlap.is_area && !area->overlapping.has(overlap)) {
+				area->overlapping.insert(overlap);
+				queue_area_event(area, overlap, PS3DE::AREA_BODY_ADDED);
+			}
+		}
+		Vector<PhysXAreaOverlap> removals;
+		for (const PhysXAreaOverlap &overlap : area->overlapping) {
+			if (overlap.is_area && !current.has(overlap)) {
+				removals.push_back(overlap);
+			}
+		}
+		for (const PhysXAreaOverlap &overlap : removals) {
+			area->overlapping.erase(overlap);
+			queue_area_event(area, overlap, PS3DE::AREA_BODY_REMOVED);
+		}
+	}
 }
 
 void PhysXPhysicsServer3D::step_soft_bodies(PhysXSpace3D *p_space, real_t p_step) {
@@ -4332,6 +4495,8 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 
 	p_space->scene->simulate((physx::PxReal)p_step);
 	p_space->scene->fetchResults(true);
+	// Overlaps of the areas, reported by PhysX as trigger pairs while the scene was stepping.
+	apply_trigger_events(p_space);
 
 	physx::PxSimulationStatistics statistics;
 	p_space->scene->getSimulationStatistics(statistics);
@@ -4372,23 +4537,24 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 		p_space->debug_contacts = debug_contacts;
 	}
 
-	// Area monitoring callbacks, based on the post-step overlap state.
+	// Area monitoring: the body overlaps were reported by the trigger pairs above, the area to area
+	// ones still need a query (see poll_area_area_overlaps()).
 	{
 		Vector<PhysXArea3D *> areas;
 		for (PhysXArea3D *area : p_space->areas) {
 			areas.push_back(area);
 		}
 		for (PhysXArea3D *area : areas) {
-			if (area == default_area || area->space != p_space) {
+			if (area->space != p_space) {
 				continue;
 			}
-			if (!area->monitor_callback.is_valid() && !area->area_monitor_callback.is_valid()) {
-				continue;
+			if (area->seed_pending) {
+				area->seed_pending = false;
+				seed_area_overlaps(area);
 			}
-			const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> current = compute_area_overlaps(area, area->area_monitor_callback.is_valid());
-			fire_area_monitoring(area, current);
 		}
 	}
+	poll_area_area_overlaps(p_space);
 }
 
 void PhysXPhysicsServer3D::step(real_t p_step) {
@@ -4452,6 +4618,15 @@ double PhysXPhysicsServer3D::_monitor_collision_pairs() {
 double PhysXPhysicsServer3D::_monitor_active_transforms() {
 	const PhysXPhysicsServer3D *server = singleton;
 	return server != nullptr ? (double)server->monitor_active_transforms.get() : 0.0;
+}
+
+void PhysXSimulationEventCallback::onTrigger(physx::PxTriggerPair *p_pairs, physx::PxU32 p_count) {
+	// This is called by fetchResults() on the thread that steps the simulation, before the actors and
+	// shapes are resolved, so only the raw pairs are recorded here.
+	if (server == nullptr) {
+		return;
+	}
+	server->queue_trigger_events(p_pairs, p_count);
 }
 
 void PhysXSimulationEventCallback::onContact(const physx::PxContactPairHeader &p_pair_header, const physx::PxContactPair *p_pairs, physx::PxU32 p_nb_pairs) {

@@ -59,6 +59,16 @@ static void record_area_monitor_event(int p_status, RID p_other, ObjectID p_inst
 	area_monitor_callback_was_on_main_thread = Thread::is_main_thread();
 }
 
+static Vector<int> area_area_monitor_statuses;
+
+static void record_area_area_monitor_event(int p_status, RID p_other, ObjectID p_instance_id, int p_other_shape, int p_self_shape) {
+	(void)p_other;
+	(void)p_instance_id;
+	(void)p_other_shape;
+	(void)p_self_shape;
+	area_area_monitor_statuses.push_back(p_status);
+}
+
 static void step_and_flush(PhysicsServer3D *p_server) {
 	p_server->step(1.0f / 60.0f);
 	p_server->sync();
@@ -240,6 +250,141 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Shared shape updates rebuild ever
 
 	server->free_rid(space);
 	server->free_rid(shared_box);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Areas report bodies through PhysX trigger pairs") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+	area_monitor_statuses.clear();
+	area_monitor_callback_was_on_main_thread = false;
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID sphere_shape = server->sphere_shape_create();
+	RID area = server->area_create();
+	server->area_set_space(area, space);
+	server->area_add_shape(area, sphere_shape);
+	server->area_set_monitor_callback(area, callable_mp_static(&record_area_monitor_event));
+
+	RID body = server->body_create();
+	server->body_set_space(body, space);
+	server->body_add_shape(body, sphere_shape);
+
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 1);
+	CHECK(area_monitor_statuses[0] == PS3DE::AREA_BODY_ADDED);
+	CHECK(area_monitor_callback_was_on_main_thread);
+
+	// Leaving the space destroys the trigger pair of the body.
+	server->body_set_space(body, RID());
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 2);
+	CHECK(area_monitor_statuses[1] == PS3DE::AREA_BODY_REMOVED);
+	CHECK(area_monitor_callback_was_on_main_thread);
+
+	// Coming back creates a new pair.
+	server->body_set_space(body, space);
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 3);
+	CHECK(area_monitor_statuses[2] == PS3DE::AREA_BODY_ADDED);
+
+	// A disabled shape is detached, which leaves the pair; enabling it creates a new one.
+	server->body_set_shape_disabled(body, 0, true);
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 4);
+	CHECK(area_monitor_statuses[3] == PS3DE::AREA_BODY_REMOVED);
+	server->body_set_shape_disabled(body, 0, false);
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 5);
+	CHECK(area_monitor_statuses[4] == PS3DE::AREA_BODY_ADDED);
+
+	server->free_rid(space);
+	server->free_rid(sphere_shape);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Installing a monitor callback reports the bodies that are already inside") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+	area_monitor_statuses.clear();
+	area_monitor_callback_was_on_main_thread = false;
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID sphere_shape = server->sphere_shape_create();
+	RID area = server->area_create();
+	server->area_set_space(area, space);
+	server->area_add_shape(area, sphere_shape);
+
+	RID body = server->body_create();
+	server->body_set_space(body, space);
+	server->body_add_shape(body, sphere_shape);
+
+	// The pair exists before anybody listens, so there is nothing to report yet.
+	step_and_flush(server);
+	CHECK(area_monitor_statuses.is_empty());
+
+	// Installing the callback reports the body that is already inside, exactly once.
+	server->area_set_monitor_callback(area, callable_mp_static(&record_area_monitor_event));
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 1);
+	CHECK(area_monitor_statuses[0] == PS3DE::AREA_BODY_ADDED);
+	CHECK(area_monitor_callback_was_on_main_thread);
+
+	step_and_flush(server);
+	CHECK(area_monitor_statuses.size() == 1);
+
+	// The recovery of the overlap does not swallow the removal that follows it.
+	server->body_set_space(body, RID());
+	step_and_flush(server);
+	REQUIRE(area_monitor_statuses.size() == 2);
+	CHECK(area_monitor_statuses[1] == PS3DE::AREA_BODY_REMOVED);
+
+	server->free_rid(space);
+	server->free_rid(sphere_shape);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Areas report other monitorable areas to the area monitor callback") {
+	PhysicsServer3D *server = PhysicsServer3D::get_singleton();
+	REQUIRE(server != nullptr);
+	server->set_active(true);
+	area_monitor_statuses.clear();
+	area_area_monitor_statuses.clear();
+
+	RID space = server->space_create();
+	server->space_set_active(space, true);
+	RID sphere_shape = server->sphere_shape_create();
+	RID area_a = server->area_create();
+	RID area_b = server->area_create();
+	server->area_set_space(area_a, space);
+	server->area_set_space(area_b, space);
+	server->area_add_shape(area_a, sphere_shape);
+	server->area_add_shape(area_b, sphere_shape);
+	server->area_set_monitor_callback(area_a, callable_mp_static(&record_area_monitor_event));
+	server->area_set_area_monitor_callback(area_a, callable_mp_static(&record_area_area_monitor_event));
+	server->area_set_monitorable(area_b, false);
+
+	// PhysX never reports trigger/trigger pairs, so this part of the callback is still queried, and it
+	// respects monitorable.
+	step_and_flush(server);
+	CHECK(area_area_monitor_statuses.is_empty());
+
+	server->area_set_monitorable(area_b, true);
+	step_and_flush(server);
+	REQUIRE(area_area_monitor_statuses.size() == 1);
+	CHECK(area_area_monitor_statuses[0] == PS3DE::AREA_BODY_ADDED);
+
+	server->area_set_monitorable(area_b, false);
+	step_and_flush(server);
+	REQUIRE(area_area_monitor_statuses.size() == 2);
+	CHECK(area_area_monitor_statuses[1] == PS3DE::AREA_BODY_REMOVED);
+
+	// Areas never reach the body callback of the area that monitors them.
+	CHECK(area_monitor_statuses.is_empty());
+
+	server->free_rid(space);
+	server->free_rid(sphere_shape);
 }
 
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Area monitoring is main-thread dispatched and independent of monitorable") {
