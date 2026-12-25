@@ -56,9 +56,9 @@ CppScript compiles each script file into an isolated shared library (`*.so` / `*
 | **Inheritance** | Native base (`Node`, `Resource`, …) **and** script-to-script (`Derived : BaseCppScript`) via `get_base_script()` |
 | **SDK Coverage** | Complete Godot API — generated wrappers for all `Node*` types + generic `Variant`/`Object` fallback; no more subset |
 | **Exports** | Properties, methods and signals appear in the Inspector and are callable from GDScript, C# and the engine |
-| **Hot Reload** | Preserves exported properties (other member state is reset); previous library stays active on failure; background threads tracked |
+| **Hot Reload** | Preserves exported properties (numeric properties are converted when their type changes, other member state is reset); previous library stays active on failure; background threads tracked |
 | **Isolation** | `-fvisibility=hidden` + single exported symbol; libraries never resolve against previous versions |
-| **Caching** | `user://cppscript_cache` keyed by `SHA256(source + compiler + flags + abi + headers + deps + compiler binary identity)` |
+| **Caching** | `user://cppscript_cache` keyed by `SHA256(source + compiler + flags + abi + headers + deps + compiler binary identity)`; each build gets a unique file name so a loaded library is never overwritten, and superseded builds are pruned on editor startup |
 | **Threading** | Compilation on `PRIORITY_LOW` worker; edits during build discard stale results |
 | **Diagnostics** | Clang/GCC diagnostics → `ScriptError`/`Warning` with file/line/column; `warnings_as_errors` option |
 | **Completion** | Semantic completion via `ClassDB` (types, members, signals) + lexical fallback |
@@ -156,7 +156,7 @@ CPPSCRIPT_IMPLEMENT_LIBRARY(Player)
 
 Tools menu (`Project → Tools`):
 
-- **Clear CppScript Cache**: deletes cached libraries that are not loaded.
+- **Clear CppScript Cache**: deletes cached libraries that are not loaded. The plugin also prunes superseded builds on startup, keeping the newest 4 per source hash, so the cache stays bounded without manual cleanup.
 - **Show CppScript Build Log**: prints compile requests, cache hits, failures, timings, the last 100 builds and cache size.
 - **Check CppScript Toolchain**: runs `<compiler_path> --version` and reports the target platform and header directory.
 
@@ -248,6 +248,8 @@ bash modules/cppscript/tests/export.sh
 ```
 
 Tests cover properties, methods, signals, failed-reload recovery, threading, header deps, and double `compile_async()` guard.
+
+Stability audit, findings and the validation actually performed are in [`AUDIT_WAVE1.md`](AUDIT_WAVE1.md).
 
 ---
 

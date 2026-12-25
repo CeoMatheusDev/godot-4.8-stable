@@ -46,7 +46,8 @@ void PhysXProjectSettings::register_settings() {
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/contact_recycle_radius", PROPERTY_HINT_RANGE, "0,1,0.01,or_greater"));
 	GLOBAL_DEF("physics/physx_3d/sleep_angular_threshold", 0.0);
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_angular_threshold", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
-	GLOBAL_DEF("physics/physx_3d/sleep_time_before_sleep", 0.5);
+	// 0 keeps the space parameter (physics/3d/time_before_sleep); a positive value overrides it.
+	GLOBAL_DEF("physics/physx_3d/sleep_time_before_sleep", 0.0);
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::FLOAT, "physics/physx_3d/sleep_time_before_sleep", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"));
 	GLOBAL_DEF("physics/physx_3d/enable_soft_body_self_collision", true);
 	GLOBAL_DEF("physics/physx_3d/enable_gpu_dynamics", false);

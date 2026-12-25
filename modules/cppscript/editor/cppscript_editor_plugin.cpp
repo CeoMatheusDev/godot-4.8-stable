@@ -57,6 +57,14 @@ CppScriptEditorPlugin::CppScriptEditorPlugin() {
 	add_tool_menu_item("CppScript Toolchain Preset: Android (NDK)", callable_mp(this, &CppScriptEditorPlugin::_apply_toolchain_preset).bind("aarch64-linux-android-clang++", "android"));
 	add_tool_menu_item("CppScript Toolchain Preset: Web (Emscripten)", callable_mp(this, &CppScriptEditorPlugin::_apply_toolchain_preset).bind("em++", "web"));
 
+	// Every compile writes a uniquely named library so a loaded one is never overwritten, which
+	// means the cache directory grows with every edit. Bound it here (loaded libraries and the
+	// current manifest are never touched) instead of waiting for the user to clear the cache.
+	const int pruned = CppScriptCompiler::prune_cache();
+	if (pruned > 0) {
+		print_verbose(vformat("CppScript: pruned %d superseded cache file(s).", pruned));
+	}
+
 	// Shown in the Debugger > Monitors tab as custom monitors.
 	if (Performance *performance = Performance::get_singleton()) {
 		performance->add_custom_monitor(MONITOR_LAST_COMPILE_MS, callable_mp_static(&CppScriptCompiler::monitor_last_compile_ms), Vector<Variant>());

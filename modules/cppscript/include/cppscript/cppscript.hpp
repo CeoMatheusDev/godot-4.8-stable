@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -302,13 +303,16 @@ namespace detail {
 template <typename Class>
 struct LibraryHolder;
 
-inline const CppScriptAPI *&api_storage() {
-	static const CppScriptAPI *api = nullptr;
+// Set once by the engine right after the library is loaded (LibraryHolder::set_api) and read by
+// every subsequent call, potentially from another thread. The store/load pair is what makes the
+// pointer publish correctly instead of relying on the loader's ordering.
+inline std::atomic<const CppScriptAPI *> &api_storage() {
+	static std::atomic<const CppScriptAPI *> api{ nullptr };
 	return api;
 }
 
 inline const CppScriptAPI *api() {
-	return api_storage();
+	return api_storage().load(std::memory_order_acquire);
 }
 
 // Runs a native entry point. C++ exceptions must not cross the C ABI into the engine, so they
@@ -868,7 +872,7 @@ struct LibraryHolder {
 	}
 
 	static void set_api(const CppScriptAPI *p_api) {
-		api_storage() = p_api;
+		api_storage().store(p_api, std::memory_order_release);
 	}
 
 	static void *create_instance(uint64_t p_owner_handle) {
@@ -895,14 +899,14 @@ struct LibraryHolder {
 			return CPPSCRIPT_CALL_OK;
 		}
 		if (std::strcmp(p_method, "_process") == 0) {
-			if (p_args.empty() || p_args[0].type != Variant::FLOAT && p_args[0].type != Variant::INT) {
+			if (p_args.empty() || (p_args[0].type != Variant::FLOAT && p_args[0].type != Variant::INT)) {
 				return CPPSCRIPT_CALL_INVALID_ARGS;
 			}
 			p_instance->_process(p_args[0].as_float());
 			return CPPSCRIPT_CALL_OK;
 		}
 		if (std::strcmp(p_method, "_physics_process") == 0) {
-			if (p_args.empty() || p_args[0].type != Variant::FLOAT && p_args[0].type != Variant::INT) {
+			if (p_args.empty() || (p_args[0].type != Variant::FLOAT && p_args[0].type != Variant::INT)) {
 				return CPPSCRIPT_CALL_INVALID_ARGS;
 			}
 			p_instance->_physics_process(p_args[0].as_float());

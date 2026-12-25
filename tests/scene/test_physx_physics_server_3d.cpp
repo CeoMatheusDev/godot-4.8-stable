@@ -1853,6 +1853,51 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Closed soft bodies are inflated b
 	CHECK(heights[1] > 0.8);
 }
 
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Angular and time-before-sleep space parameters reach PhysX") {
+	// Zero gravity, so only the thresholds decide when the bodies sleep. PhysX sums up the motion of
+	// the whole sleep window into one energy value, so a body that keeps travelling never sleeps; a
+	// body that only spins slowly is the case in which the angular threshold decides.
+	{
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.server->body_set_state(body, PS3DE::BODY_STATE_ANGULAR_VELOCITY, Vector3(0, 1, 0));
+		// Godot has a linear and an angular velocity threshold, PhysX a single energy per mass: the
+		// larger of the two speeds is the one that decides whether the body may sleep.
+		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD, 6.0);
+		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD) == real_t(6.0));
+		space.step(120);
+		CHECK(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+	{
+		// The same spin with the default thresholds must stay awake.
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.server->body_set_state(body, PS3DE::BODY_STATE_ANGULAR_VELOCITY, Vector3(0, 1, 0));
+		space.step(120);
+		CHECK_FALSE(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+	{
+		// A long time before sleep keeps a motionless body awake for that long.
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP, 5.0);
+		CHECK(space.server->space_get_param(space.space, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP) == real_t(5.0));
+		space.step(120);
+		CHECK_FALSE(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+		// ... and it sleeps once that time has passed.
+		space.step(190);
+		CHECK(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+	{
+		// ... and a short one lets it sleep well within the same amount of simulated time.
+		TestSpace space{ Vector3() };
+		RID body = space.body(PS3DE::BODY_MODE_RIGID, space.sphere(0.5));
+		space.server->space_set_param(space.space, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP, 0.05);
+		space.step(120);
+		CHECK(bool(space.server->body_get_state(body, PS3DE::BODY_STATE_SLEEPING)));
+	}
+}
+
 TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] New spaces use the project settings") {
 	ProjectSettings *settings = ProjectSettings::get_singleton();
 	const Variant old_iterations = settings->get_setting("physics/3d/solver/solver_iterations");
@@ -1888,6 +1933,52 @@ TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] GPU dynamics request falls back t
 		CHECK(transform.origin.y < 9.5);
 	}
 	settings->set_setting("physics/physx_3d/enable_gpu_dynamics", old_gpu);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] A joint never rebinds to a body that recycles a freed RID") {
+	TestSpace space;
+	RID box = space.box(Vector3(0.25, 0.25, 0.25));
+	RID body = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, 4, 0));
+	// Falling has to be observable below, and a joint release does not wake a sleeping body.
+	space.server->body_set_state(body, PS3DE::BODY_STATE_CAN_SLEEP, false);
+	// Created outside TestSpace::body() because the test frees it itself. The anchor sits at the
+	// world pin point, so its local offset is the origin; the body hangs from its top face.
+	RID anchor = space.server->body_create();
+	space.server->body_set_mode(anchor, PS3DE::BODY_MODE_STATIC);
+	space.server->body_set_state(anchor, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 5, 0)));
+	space.server->body_set_space(anchor, space.space);
+	RID joint = space.server->joint_create();
+	space.objects.push_back(joint);
+	space.server->joint_make_pin(joint, anchor, Vector3(), body, Vector3(0, 1, 0));
+	space.step(30);
+	CHECK(space.transform(body).origin.y > 3.5);
+
+	// Freeing one body has to detach the joint for good: the RID of the freed body is handed out
+	// again by the owner, and a joint that only kept the RID would silently grab the new body.
+	space.server->free_rid(anchor);
+	RID replacement = space.body(PS3DE::BODY_MODE_STATIC, RID(), Vector3(0, 5, 0));
+	space.step(90);
+	CHECK(space.transform(body).origin.y < 1.0);
+
+	// Reconfiguring the joint works again with the replacement body.
+	space.server->joint_make_pin(joint, replacement, Vector3(), body, Vector3(0, 1, 0));
+	space.server->body_set_state(body, PS3DE::BODY_STATE_TRANSFORM, Transform3D(Basis(), Vector3(0, 4, 0)));
+	space.step(30);
+	CHECK(space.transform(body).origin.y > 3.5);
+}
+
+TEST_CASE("[SceneTree][PhysicsServer3D][PhysX] Process info reports the counters of the last completed step") {
+	TestSpace space;
+	RID box = space.box(Vector3(0.25, 0.25, 0.25));
+	RID first = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, 2, 0));
+	RID second = space.body(PS3DE::BODY_MODE_RIGID, box, Vector3(0, 6, 0));
+	(void)first;
+	(void)second;
+	space.step();
+	// The counters are cached while the space is stepped, so reading them never walks the scene
+	// graph from the main thread (which would race the physics thread when it runs separately).
+	CHECK(space.server->get_process_info(PS3DE::INFO_ACTIVE_OBJECTS) >= 2);
+	CHECK(space.server->get_process_info(PS3DE::INFO_COLLISION_PAIRS) >= 0);
 }
 
 } // namespace TestPhysxPhysicsServer3D

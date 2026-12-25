@@ -62,6 +62,32 @@ String CppScriptLanguage::get_name() const {
 void CppScriptLanguage::init() {
 }
 
+HashSet<CppScript *> CppScriptLanguage::get_scripts() const {
+	MutexLock lock(scripts_mutex);
+	HashSet<CppScript *> snapshot;
+	snapshot.reserve(scripts.size());
+	for (CppScript *script : scripts) {
+		snapshot.insert(script);
+	}
+	return snapshot;
+}
+
+void CppScriptLanguage::register_script(CppScript *p_script) {
+	if (p_script == nullptr) {
+		return;
+	}
+	MutexLock lock(scripts_mutex);
+	scripts.insert(p_script);
+}
+
+void CppScriptLanguage::unregister_script(CppScript *p_script) {
+	if (p_script == nullptr) {
+		return;
+	}
+	MutexLock lock(scripts_mutex);
+	scripts.erase(p_script);
+}
+
 String CppScriptLanguage::get_type() const {
 	return "CppScript";
 }
@@ -71,6 +97,7 @@ String CppScriptLanguage::get_extension() const {
 }
 
 void CppScriptLanguage::finish() {
+	MutexLock lock(scripts_mutex);
 	scripts.clear();
 }
 
@@ -458,8 +485,9 @@ void CppScriptLanguage::frame() {
 }
 
 void CppScriptLanguage::reload_all_scripts() {
+	// get_scripts() returns a snapshot: reloads run user code that may create or destroy scripts.
 	Vector<CppScript *> list;
-	for (CppScript *script : scripts) {
+	for (CppScript *script : get_scripts()) {
 		if (script) {
 			list.push_back(script);
 		}

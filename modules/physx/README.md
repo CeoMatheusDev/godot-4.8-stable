@@ -64,7 +64,7 @@ PhysX provides a mature, battle-tested rigid-body, query and joint pipeline. Thi
 - **Filtering:** one matching mask is sufficient (Godot semantics).
 - **Conveyor:** constant velocities for static/kinematic bodies.
 - **Callbacks:** `force_integration` / `state` callbacks only for simulated bodies.
-- **Sleep:** angular threshold and time-before-sleep now forwarded to `PxRigidDynamic::setSleepThreshold` and `setStabilizationThreshold`.
+- **Sleep:** the space parameters (`physics/3d/sleep_threshold_linear`, `physics/3d/sleep_threshold_angular`, `physics/3d/time_before_sleep`) are applied. PhysX has a single mass-normalized kinetic energy threshold, so the linear and angular speeds are combined into the energy of the larger one (`PxRigidDynamic::setSleepThreshold`); `time_before_sleep` drives the wake counter, the only per-actor "stay awake" control. The PhysX-specific `physics/physx_3d/sleep_*` settings override the space parameters when set above 0. Note that PhysX accumulates the motion of the last part of the wake counter into one energy value before it sleeps a body, so the thresholds decide how much accumulated motion is tolerated, not a per-frame velocity limit: a body that keeps moving at constant speed never sleeps.
 
 ### Areas (`PhysicsArea3D`)
 
@@ -129,7 +129,7 @@ PhysX SDK 5.13 (static libs, optional GPU)
 ```
 
 - **Foundation selection:** `SCsub` picks `source/foundation/windows/*` or `unix/*` based on `env["platform"] == "windows"`.
-- **Build:** PhysX sources compiled via SCons (`modules/physx/SCsub`) with `DISABLE_CUDA_PHYSX`, `PX_PHYSICS_NO_VEHICLE_API`, `PX_SUPPORT_PVD=0`.
+- **Build:** PhysX sources compiled via SCons (`modules/physx/SCsub`) with `DISABLE_CUDA_PHYSX`, `PX_PHYSICS_NO_VEHICLE_API`, `PX_PHYSICS_STATIC_LIB`, `PX_SUPPORT_PVD=1` and `PX_SUPPORT_OMNI_PVD=1`. The OmniPVD extension sampler (`source/physxextensions/src/omnipvd/*.cpp`) is part of the source list because `PxInitExtensions()` / `PxCloseExtensions()` in `ExtExtensions.cpp` reference it in every build.
 
 ---
 
@@ -191,8 +191,8 @@ No code changes — select backend in `Project Settings → Physics → 3D → P
 | `physics/physx_3d/solver_velocity_iterations` | `1` | Velocity iterations. |
 | `physics/physx_3d/contact_bias` | `0.0` | Minimum shape contact offset (widens the contact margin). |
 | `physics/physx_3d/contact_recycle_radius` | `0.0` | Mapped to PhysX `frictionCorrelationDistance` (PhysX 5.x has no contact correlation distance). |
-| `physics/physx_3d/sleep_angular_threshold` | `0.0` | Angular velocity threshold for sleep. |
-| `physics/physx_3d/sleep_time_before_sleep` | `0.5` | Time before sleep. |
+| `physics/physx_3d/sleep_angular_threshold` | `0.0` | Overrides `SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD`; `0` uses the space value. |
+| `physics/physx_3d/sleep_time_before_sleep` | `0.0` | Overrides `SPACE_PARAM_BODY_TIME_TO_SLEEP` (wake counter); `0` uses the space value. |
 | `physics/physx_3d/enable_soft_body_self_collision` | `true` | Enable self and inter-soft collisions (spatial-hash broadphase). |
 | `physics/physx_3d/enable_gpu_dynamics` | `false` | Requests GPU dynamics. Requires a `physx_gpu=yes` build plus a CUDA-capable GPU/driver; otherwise logs a warning and runs on the CPU. |
 | `physics/physx_3d/pvd_enable` | `false` | Connect to the PhysX Visual Debugger (PVD) at startup. Requires the PVD application listening on `pvd_host:pvd_port`; takes effect on restart. |
@@ -215,6 +215,8 @@ scons platform=linuxbsd target=editor tests=yes
 ./bin/godot.linuxbsd.editor.x86_64 --test --tc="*Physx*"
 ```
 
+Stability audit, findings and the validation actually performed are in [`AUDIT_WAVE1.md`](AUDIT_WAVE1.md).
+
 Suite covers: non-uniform scale, heightfield holes, `test_motion` separation, soft-body PBD (drape, pinning, forces, pressure), joint limits, deferred area callbacks, per-body solver iteration overrides, the GPU fallback and the debug monitors. Soft-body self-collision (spatial hash) has no dedicated test yet. Vehicles and articulations are not exposed, so they are not tested.
 
 ---
@@ -233,7 +235,7 @@ These are the gaps in this build. Each one is either a missing build or a missin
 | PhysX vehicle SDK | Not compiled: the vendored SDK snapshot is missing the steering submodule entirely (`include/vehicle/steering/` does not exist, while public headers include it), so the Vehicle API cannot build. `VehicleBody3D` runs on Godot's raycast-wheel model. Dropping in the missing upstream steering files and removing `PX_PHYSICS_NO_VEHICLE_API` from `SCsub` re-enables it. |
 | Soft-body self-collision | Spatial-hash broadphase (near-linear in node count), on by default. Opt out with `physics/physx_3d/enable_soft_body_self_collision = false`. |
 | Debug UI | Three custom monitors (active bodies, collision pairs, active transforms). No contact, sleep or vehicle panel. `INFO_ISLAND_COUNT` stays 0: PhysX does not expose solver islands. |
-| Tests | Module objects are compile-checked with SCons (`scons platform=linuxbsd target=editor <objects>`) when this changed. Run the full suite above before relying on a change. |
+| Tests | `tests/scene/test_physx_physics_server_3d.cpp` (51 cases) covers scene/body/shape lifecycle, collisions, queries, joints, areas, removal during simulation and shutdown. Run it with `./bin/godot.linuxbsd.editor.x86_64 --test --test-case="*PhysX*"`: 51/51 pass on a headless `target=editor tests=yes` build. The vendored PhysX source list is audited against the built objects (see `AUDIT_WAVE1.md`); no benchmark numbers are published. |
 
 ---
 

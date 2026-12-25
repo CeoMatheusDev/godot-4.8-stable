@@ -58,6 +58,10 @@ static physx::PxCookingParams *physx_cooking_params = nullptr;
 static physx::PxPvd *physx_pvd = nullptr;
 static physx::PxOmniPvd *physx_omni_pvd = nullptr;
 static OmniPvdFileWriteStream *physx_omni_stream = nullptr;
+// PxInitExtensions() increments the foundation reference count and, in this build, registers the
+// extension OmniPVD sampler. It must be called even without a PVD connection, and PxCloseExtensions()
+// must only run when it was called.
+static bool physx_extensions_initialized = false;
 #ifndef DISABLE_CUDA_PHYSX
 static physx::PxCudaContextManager *physx_cuda_ctx = nullptr;
 #endif
@@ -138,9 +142,12 @@ bool physx_initialize() {
 		ERR_FAIL_V_MSG(false, "Failed to create PhysX physics object.");
 	}
 
-	if (physx_pvd != nullptr) {
-		// Registers joint/actor metadata so PVD can serialize them.
-		PxInitExtensions(*physx_physics, physx_pvd);
+	// Registers joint/actor metadata so PVD can serialize them, and primes the extension OmniPVD
+	// sampler. Without it a PVD-less build never emits extension (joint) data to OmniPVD and the
+	// foundation reference count taken by PxInitExtensions()/PxCloseExtensions() is unbalanced.
+	physx_extensions_initialized = PxInitExtensions(*physx_physics, physx_pvd);
+	if (!physx_extensions_initialized) {
+		WARN_PRINT("PhysX: extension initialization failed. Joint support may be incomplete.");
 	}
 
 	if (physx_omni_pvd != nullptr && !physx_omni_pvd->startSampling()) {
@@ -169,8 +176,9 @@ void physx_deinitialize() {
 		physx_cooking_params = nullptr;
 	}
 
-	if (physx_pvd != nullptr) {
+	if (physx_extensions_initialized) {
 		PxCloseExtensions();
+		physx_extensions_initialized = false;
 	}
 
 	if (physx_physics != nullptr) {

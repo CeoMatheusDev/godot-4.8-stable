@@ -184,10 +184,15 @@ PhysXPhysicsServer3D::PhysXPhysicsServer3D(bool p_run_on_separate_thread) {
 	filter_callback = memnew(PhysXSimulationFilterCallback);
 	filter_callback->server = this;
 	contact_modify_callback = memnew(PhysXContactModifyCallback);
+	contact_modify_callback->server = this;
 }
 
 PhysXPhysicsServer3D::~PhysXPhysicsServer3D() {
+	// finish() is idempotent and clears every PhysX resource it created, so running it here
+	// also covers servers that are deleted without an explicit finish() (host code and the
+	// unit tests construct and destroy servers directly).
 	singleton = nullptr;
+	finish();
 }
 
 void PhysXPhysicsServer3D::init() {
@@ -253,8 +258,26 @@ void PhysXPhysicsServer3D::finish() {
 			free_soft_body(soft_body);
 		}
 	}
+	// The per-object frees above remove their own bookkeeping entries. Clearing the remaining
+	// containers keeps a later init() of the same server from seeing stale pointers if an object
+	// managed to outlive its teardown path.
 	pending_area_events.clear();
 	contact_events.clear();
+	dirty_joints.clear();
+	dirty_shapes.clear();
+	actor_to_body.clear();
+	actor_to_area.clear();
+	scene_to_space.clear();
+	active_spaces.clear();
+	all_spaces.clear();
+	if (space_owner.get_rid_count() > 0) {
+		// free_space() removes every space from the owner, so a surviving RID means the
+		// teardown order changed. Report it instead of hiding a leak.
+		ERR_PRINT(vformat("PhysX: %d space RID(s) survived server shutdown.", space_owner.get_rid_count()));
+	}
+	stepping.clear();
+	flushing_queries.clear();
+	doing_sync = false;
 
 	if (dispatcher != nullptr) {
 		dispatcher->release();
@@ -882,17 +905,32 @@ void PhysXPhysicsServer3D::apply_body_sleep_threshold(PhysXBody3D *p_body) {
 	if (p_body->actor == nullptr || p_body->space == nullptr || !p_body->is_dynamic()) {
 		return;
 	}
-	// Combine Godot space params with PhysX-specific overrides.
-	real_t velocity = map_get_or(p_body->space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1));
+	const PhysXSpace3D *space = p_body->space;
+	// PhysX decides with one mass-normalized kinetic energy threshold, while Godot exposes a linear
+	// and an angular velocity threshold. Whichever of the two speeds is larger is the one that keeps
+	// the body awake longest, so its energy is the threshold that reproduces both Godot parameters.
+	real_t linear = map_get_or(space->params, PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD, real_t(0.1));
+	real_t angular = map_get_or(space->params, PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD, real_t(0));
+	// The PhysX-specific project settings are explicit overrides; 0 leaves the space parameter alone.
 	if (PhysXProjectSettings::sleep_angular_threshold > 0.0f) {
-		// Angular threshold overrides the linear one when set; PhysX sleep threshold is energy/mass.
-		const real_t angular = (real_t)PhysXProjectSettings::sleep_angular_threshold;
-		velocity = MAX(velocity, angular);
+		angular = (real_t)PhysXProjectSettings::sleep_angular_threshold;
 	}
-	physx::PxRigidDynamic *dyn = static_cast<physx::PxRigidDynamic *>(p_body->actor);
-	dyn->setSleepThreshold(p_body->can_sleep ? (physx::PxReal)(0.5 * velocity * velocity) : 0.0f);
+	const real_t threshold_speed = MAX(linear, MAX(angular, real_t(0)));
+	physx::PxRigidDynamic *dynamic = static_cast<physx::PxRigidDynamic *>(p_body->actor);
+	// A zero threshold means "no kinetic energy is below it", which is exactly what a body that may
+	// not sleep needs; PhysX has no separate flag for that.
+	dynamic->setSleepThreshold(p_body->can_sleep ? (physx::PxReal)(real_t(0.5) * threshold_speed * threshold_speed) : 0.0f);
+
+	// Godot's "time before sleep" has no actor property in PhysX. The wake counter is the closest
+	// control: the actor stays awake for that long after its last interaction, after which the sleep
+	// test above can put it to sleep. (setStabilizationThreshold is not a duration and only has an
+	// effect with PxSceneFlag::eENABLE_STABILIZATION, which this backend does not enable.)
+	real_t time_to_sleep = map_get_or(space->params, PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP, real_t(0.5));
 	if (PhysXProjectSettings::sleep_time_before_sleep > 0.0f) {
-		dyn->setStabilizationThreshold(p_body->can_sleep ? (physx::PxReal)PhysXProjectSettings::sleep_time_before_sleep : 0.0f);
+		time_to_sleep = (real_t)PhysXProjectSettings::sleep_time_before_sleep;
+	}
+	if (p_body->can_sleep && time_to_sleep > 0.0) {
+		dynamic->setWakeCounter((physx::PxReal)time_to_sleep);
 	}
 }
 
@@ -1485,7 +1523,9 @@ void PhysXPhysicsServer3D::space_set_param(RID p_space, PS3DE::SpaceParameter p_
 	PhysXSpace3D *space = space_owner.get_or_null(p_space);
 	ERR_FAIL_NULL(space);
 	space->params[p_param] = p_value;
-	if (p_param == PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD) {
+	if (p_param == PS3DE::SPACE_PARAM_BODY_LINEAR_VELOCITY_SLEEP_THRESHOLD ||
+			p_param == PS3DE::SPACE_PARAM_BODY_ANGULAR_VELOCITY_SLEEP_THRESHOLD ||
+			p_param == PS3DE::SPACE_PARAM_BODY_TIME_TO_SLEEP) {
 		for (PhysXBody3D *body : space->bodies) {
 			apply_body_sleep_threshold(body);
 		}
@@ -1538,14 +1578,17 @@ void PhysXPhysicsServer3D::space_set_debug_contacts(RID p_space, int p_max_conta
 }
 
 Vector<Vector3> PhysXPhysicsServer3D::space_get_contacts(RID p_space) const {
-	const PhysXSpace3D *space = space_owner.get_or_null(p_space);
+	PhysXSpace3D *space = space_owner.get_or_null(p_space);
 	ERR_FAIL_NULL_V(space, Vector<Vector3>());
+	// The stepping thread publishes the contacts of the last step through this mutex.
+	MutexLock lock(space->debug_contacts_mutex);
 	return space->debug_contacts;
 }
 
 int PhysXPhysicsServer3D::space_get_contact_count(RID p_space) const {
-	const PhysXSpace3D *space = space_owner.get_or_null(p_space);
+	PhysXSpace3D *space = space_owner.get_or_null(p_space);
 	ERR_FAIL_NULL_V(space, 0);
+	MutexLock lock(space->debug_contacts_mutex);
 	return space->debug_contacts.size();
 }
 
@@ -2320,11 +2363,17 @@ void PhysXPhysicsServer3D::body_set_state(RID p_body, PS3DE::BodyState p_state, 
 				}
 			}
 			if (body->actor != nullptr) {
-				if (body->mode == PS3DE::BODY_MODE_KINEMATIC) {
+				if (body->mode == PS3DE::BODY_MODE_KINEMATIC && body->space != nullptr) {
 					// Applied as a kinematic target in step_space() so PhysX can derive the velocity.
 					body->transform_dirty = true;
 					body->transform_committed = false;
 					body->space->pending_kinematics.insert(body);
+				} else if (body->mode == PS3DE::BODY_MODE_KINEMATIC) {
+					// Without a space there is nothing to move the actor with; apply it directly.
+					body->actor->setGlobalPose(to_px(new_transform));
+					body->prev_transform = new_transform;
+					body->transform_dirty = false;
+					body->transform_committed = false;
 				} else {
 					body->actor->setGlobalPose(to_px(new_transform));
 					body->prev_transform = new_transform;
@@ -2953,6 +3002,9 @@ void PhysXPhysicsServer3D::set_joint_bodies(PhysXJoint3D *p_joint, RID p_body_a,
 	}
 	p_joint->body_a = p_body_a;
 	p_joint->body_b = p_body_b;
+	// The joint was configured again, so both sides are authoritative once more.
+	p_joint->body_a_missing = false;
+	p_joint->body_b_missing = false;
 	for (const RID &rid : { p_body_a, p_body_b }) {
 		if (PhysXBody3D *body = body_owner.get_or_null(rid)) {
 			body->joints.insert(p_joint);
@@ -2961,9 +3013,36 @@ void PhysXPhysicsServer3D::set_joint_bodies(PhysXJoint3D *p_joint, RID p_body_a,
 }
 
 void PhysXPhysicsServer3D::release_joints_for_body(PhysXBody3D *p_body) {
+	// The joints keep working: the actor of this body is replaced (mode or scale change) or the body
+	// leaves its space for a while, and the joints are rebuilt for the actor that comes next.
+	// release_joint() only touches the joint and the dirty set, so walking the set is safe.
 	for (PhysXJoint3D *joint : p_body->joints) {
 		release_joint(joint);
 	}
+}
+
+void PhysXPhysicsServer3D::forget_joints_for_body(PhysXBody3D *p_body) {
+	// The body is destroyed, while Godot keeps the joint RID and a joint with a missing body simply
+	// stops working. The side that lost its body has to be remembered though: RID_PtrOwner recycles
+	// RIDs, so a kept RID would silently bind the joint to whatever body gets that RID next. The
+	// joints also stop being retried, since update_dirty_joints() only walks the dirty ones.
+	LocalVector<PhysXJoint3D *> affected;
+	affected.reserve(p_body->joints.size());
+	for (PhysXJoint3D *joint : p_body->joints) {
+		affected.push_back(joint);
+	}
+	for (PhysXJoint3D *joint : affected) {
+		if (joint->body_a == p_body->rid) {
+			joint->body_a_missing = true;
+		}
+		if (joint->body_b == p_body->rid) {
+			joint->body_b_missing = true;
+		}
+		release_joint(joint);
+		dirty_joints.erase(joint);
+	}
+	// The body has no joints left to report, otherwise remove_body_actor() queues them again.
+	p_body->joints.clear();
 }
 
 // Creates the PhysX joint, or applies the current parameters to it. Returns false while that is not possible.
@@ -2974,7 +3053,11 @@ bool PhysXPhysicsServer3D::update_joint(PhysXJoint3D *p_joint) {
 	if (physics == nullptr || (body_a == nullptr && body_b == nullptr)) {
 		return false;
 	}
-	// A joint stops working when one of its bodies is freed.
+	// A joint stops working when one of its bodies is freed, and never re-attaches itself
+	// because the freed body RID may belong to a different body by now.
+	if (p_joint->body_a_missing || p_joint->body_b_missing) {
+		return false;
+	}
 	if ((body_a == nullptr && p_joint->body_a.is_valid()) || (body_b == nullptr && p_joint->body_b.is_valid())) {
 		return false;
 	}
@@ -3603,6 +3686,9 @@ void PhysXPhysicsServer3D::free_body(PhysXBody3D *p_body) {
 			}
 		}
 	}
+	// A body without an actor (never added to a space) still owns joint references, so the
+	// joints are forgotten here instead of relying on remove_body_actor() for it.
+	forget_joints_for_body(p_body);
 	remove_body_actor(p_body);
 	if (p_body->space != nullptr) {
 		p_body->space->bodies.erase(p_body);
@@ -3744,24 +3830,36 @@ void PhysXPhysicsServer3D::end_sync() {
 }
 
 bool PhysXPhysicsServer3D::is_flushing_queries() const {
-	return flushing_queries;
+	return flushing_queries.is_set();
+}
+
+int PhysXPhysicsServer3D::_count_active_objects() const {
+	int count = 0;
+	for (PhysXSpace3D *space : active_spaces) {
+		count += space->active_bodies.size();
+	}
+	return count;
+}
+
+int PhysXPhysicsServer3D::_count_collision_pairs() const {
+	int count = 0;
+	for (PhysXSpace3D *space : active_spaces) {
+		count += space->contact_pairs_last_step;
+	}
+	return count;
 }
 
 int PhysXPhysicsServer3D::get_process_info(PS3DE::ProcessInfo p_info) {
+	// With physics/3d/run_on_separate_thread the scene graph is stepped on the physics thread
+	// while the engine samples this from the main thread, and the multi-threaded server wrapper
+	// does not marshal this call. Walking the spaces here would iterate containers that the
+	// stepping thread is mutating, so report the counters cached at the end of the last step.
 	switch (p_info) {
 		case PS3DE::INFO_ACTIVE_OBJECTS: {
-			int count = 0;
-			for (PhysXSpace3D *space : active_spaces) {
-				count += space->active_bodies.size();
-			}
-			return count;
+			return monitor_active_bodies.get();
 		}
 		case PS3DE::INFO_COLLISION_PAIRS: {
-			int count = 0;
-			for (PhysXSpace3D *space : active_spaces) {
-				count += space->contact_pairs_last_step;
-			}
-			return count;
+			return monitor_collision_pairs.get();
 		}
 		default: {
 			return 0;
@@ -3815,7 +3913,7 @@ void PhysXPhysicsServer3D::flush_queries() {
 	if (!active && pending_area_events.is_empty()) {
 		return;
 	}
-	flushing_queries = true;
+	flushing_queries.set();
 
 	// Simulation runs on the PhysicsServer3D worker when run_on_separate_thread is
 	// enabled. Defer Area3D callbacks until this main-thread flush, and resolve each
@@ -3836,7 +3934,7 @@ void PhysXPhysicsServer3D::flush_queries() {
 	}
 
 	if (!active) {
-		flushing_queries = false;
+		flushing_queries.clear();
 		return;
 	}
 	refresh_dirty_shapes();
@@ -3860,7 +3958,7 @@ void PhysXPhysicsServer3D::flush_queries() {
 			call_body_queries(body);
 		}
 	}
-	flushing_queries = false;
+	flushing_queries.clear();
 }
 
 HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> PhysXPhysicsServer3D::compute_area_overlaps(PhysXArea3D *p_area, bool p_include_areas) {
@@ -4020,6 +4118,12 @@ void PhysXPhysicsServer3D::step_soft_bodies(PhysXSpace3D *p_space, real_t p_step
 
 // Moves a kinematic body to its new transform.
 void PhysXPhysicsServer3D::step_kinematic_body(PhysXBody3D *p_body, real_t p_step) {
+	if (p_body->actor == nullptr || !p_body->transform_dirty) {
+		// The actor was released (the body left its space) after the transform was queued.
+		p_body->transform_dirty = false;
+		p_body->transform_committed = false;
+		return;
+	}
 	physx::PxRigidDynamic *kinematic = static_cast<physx::PxRigidDynamic *>(p_body->actor);
 	const physx::PxTransform source = to_px(p_body->prev_transform);
 	const physx::PxTransform target = to_px(p_body->transform);
@@ -4084,8 +4188,11 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 		return;
 	}
 	refresh_dirty_shapes();
-	p_space->debug_contacts.clear();
 	p_space->step_count++;
+	// Contact positions are collected here and published to the space with a single locked swap
+	// at the end of the step, so space_get_contacts() can be called from the main thread while
+	// this thread steps the scene.
+	Vector<Vector3> debug_contacts;
 
 	const Vector3 scene_gravity = get_space_gravity(p_space);
 	PhysXArea3D *default_area = p_space->default_area;
@@ -4255,11 +4362,15 @@ void PhysXPhysicsServer3D::step_space(PhysXSpace3D *p_space, real_t p_step) {
 				body->contacts.write[shallowest] = event.contact;
 			}
 		}
-		if ((int)p_space->debug_contacts.size() < p_space->debug_max_contacts) {
-			p_space->debug_contacts.push_back(event.contact.position);
+		if ((int)debug_contacts.size() < p_space->debug_max_contacts) {
+			debug_contacts.push_back(event.contact.position);
 		}
 	}
 	contact_events.clear();
+	{
+		MutexLock lock(p_space->debug_contacts_mutex);
+		p_space->debug_contacts = debug_contacts;
+	}
 
 	// Area monitoring callbacks, based on the post-step overlap state.
 	{
@@ -4284,7 +4395,7 @@ void PhysXPhysicsServer3D::step(real_t p_step) {
 	if (!active) {
 		return;
 	}
-	stepping = true;
+	stepping.set();
 	last_step = p_step;
 	update_dirty_joints();
 	Vector<PhysXSpace3D *> spaces;
@@ -4295,14 +4406,14 @@ void PhysXPhysicsServer3D::step(real_t p_step) {
 		step_space(space, p_step);
 	}
 	// Cache debug counters here: monitors may be sampled while the physics thread is stepping.
-	monitor_active_bodies.set(get_process_info(PS3DE::INFO_ACTIVE_OBJECTS));
-	monitor_collision_pairs.set(get_process_info(PS3DE::INFO_COLLISION_PAIRS));
+	monitor_active_bodies.set(_count_active_objects());
+	monitor_collision_pairs.set(_count_collision_pairs());
 	int active_transforms = 0;
 	for (PhysXSpace3D *space : active_spaces) {
 		active_transforms += space->active_transforms_last_step;
 	}
 	monitor_active_transforms.set(active_transforms);
-	stepping = false;
+	stepping.clear();
 }
 
 // Debug monitors appear in the editor Debugger > Monitors tab under "Custom Monitors".
@@ -4402,8 +4513,15 @@ void PhysXContactModifyCallback::onContactModify(physx::PxContactModifyPair *con
 	// This is called from the worker threads of the simulation, so it may only read from the bodies.
 	for (physx::PxU32 i = 0; i < p_count; i++) {
 		physx::PxContactModifyPair &pair = p_pairs[i];
-		const PhysXBody3D *body0 = static_cast<const PhysXBody3D *>(pair.actor[0]->userData);
-		const PhysXBody3D *body1 = static_cast<const PhysXBody3D *>(pair.actor[1]->userData);
+		if (server == nullptr || pair.actor[0] == nullptr || pair.actor[1] == nullptr) {
+			continue;
+		}
+		// The actor user data is a PhysXBody3D for bodies and a PhysXArea3D for areas, so the
+		// actor is resolved through the server tables instead of being cast blindly.
+		physx::PxActor *actor0 = const_cast<physx::PxRigidActor *>(pair.actor[0]);
+		physx::PxActor *actor1 = const_cast<physx::PxRigidActor *>(pair.actor[1]);
+		const PhysXBody3D *body0 = server->body_from_actor(actor0);
+		const PhysXBody3D *body1 = server->body_from_actor(actor1);
 		if (body0 == nullptr || body1 == nullptr) {
 			continue;
 		}
@@ -4441,6 +4559,9 @@ void PhysXContactModifyCallback::onContactModify(physx::PxContactModifyPair *con
 }
 
 physx::PxFilterFlags PhysXSimulationFilterCallback::pairFound(physx::PxU64 p_pair_id, physx::PxFilterObjectAttributes p_attributes0, physx::PxFilterData p_filter_data0, const physx::PxActor *p_actor0, const physx::PxShape *p_shape0, physx::PxFilterObjectAttributes p_attributes1, physx::PxFilterData p_filter_data1, const physx::PxActor *p_actor1, const physx::PxShape *p_shape1, physx::PxPairFlags &p_pair_flags) {
+	if (server == nullptr) {
+		return physx::PxFilterFlag::eSUPPRESS;
+	}
 	const PhysXBody3D *body0 = server->body_from_actor(const_cast<physx::PxActor *>(p_actor0));
 	const PhysXBody3D *body1 = server->body_from_actor(const_cast<physx::PxActor *>(p_actor1));
 	if (body0 == nullptr || body1 == nullptr || body0->collision_exceptions.has(body1->rid) || body1->collision_exceptions.has(body0->rid)) {

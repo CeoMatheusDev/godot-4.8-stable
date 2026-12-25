@@ -33,22 +33,29 @@
 #include "cppscript.h"
 
 #include "core/object/script_language.h"
+#include "core/os/mutex.h"
 
 class CppScriptLanguage : public ScriptLanguage {
 	GDCLASS(CppScriptLanguage, ScriptLanguage);
 
 	static CppScriptLanguage *singleton;
+	// Scripts are registered from their constructor and unregistered from their destructor.
+	// Resource loading runs on worker threads, so the registry is guarded; every reader takes a
+	// snapshot instead of iterating the shared set.
+	mutable Mutex scripts_mutex;
 	HashSet<CppScript *> scripts;
 
 public:
 	static CppScriptLanguage *get_singleton() { return singleton; }
-	const HashSet<CppScript *> &get_scripts() const { return scripts; }
+	// Snapshot of the registered scripts. The returned set is a copy, so it stays valid while
+	// other threads create or destroy scripts.
+	HashSet<CppScript *> get_scripts() const;
 
 	CppScriptLanguage();
 	~CppScriptLanguage();
 
-	void register_script(CppScript *p_script) { scripts.insert(p_script); }
-	void unregister_script(CppScript *p_script) { scripts.erase(p_script); }
+	void register_script(CppScript *p_script);
+	void unregister_script(CppScript *p_script);
 
 	String get_name() const override;
 	void init() override;
