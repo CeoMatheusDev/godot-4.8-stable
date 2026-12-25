@@ -292,15 +292,10 @@ already correct; they are recorded here so nobody "fixes" working code later.
 
 ## 3. Open gaps (Wave 2 remainder, documented not implemented)
 
-- **Area/trigger detection** works by polling `PxScene::overlap()` after every step
-  (`compute_area_overlaps()`), because `PhysXSimulationFilterCallback::pairFound()` suppresses any pair that
-  does not have a body on both sides — so PhysX never reports trigger pairs and
-  `PhysXSimulationEventCallback::onTrigger()` can never fire (now documented in the header instead of looking
-  like an oversight). Moving to native trigger pairs requires: emitting `PxPairFlag::eTRIGGER_DEFAULT` for
-  area pairs in the filter shader, translating `PxTriggerPair` events into `pending_area_events`, and
-  rebuilding the per-body gravity/wind override sets from those events instead of from overlap sets. That is
-  a focused, testable change but it rewrites the area monitoring path, so it needs a test round first
-  (`tests/scene/test_physx_physics_server_3d.cpp` covers deferred area callbacks today).
+- **Area/trigger detection**: implemented in Wave 3 (section at the end of this file). Body overlaps come
+  from PhysX trigger pairs, so `onTrigger()` is live; area to area overlaps still poll, because PhysX does
+  not report trigger/trigger pairs at all. The gravity/damping override sets still use a query per
+  *affecting* area (an area that overrides nothing costs nothing).
 - `PxController` for `CharacterBody3D`: `body_test_motion()` is implemented with sweeps; there is no
   `PxControllerManager`. Behind a project setting this would be a separate motion path, not a bug fix.
 - Vehicle SDK (`VehicleBody3D` uses the raycast model), articulations (`PxArticulationReducedCoordinate` has
@@ -313,3 +308,83 @@ already correct; they are recorded here so nobody "fixes" working code later.
   include set). The vendored SDK was not touched in Wave 2.
 - Built and executed: see §4.1 of the Wave 1 report. `51 test cases | 51 passed`, `962 assertions | 962 passed`
   for `--test-case="*PhysX*"`, and the new sleep test passes in all four of its spaces.
+
+
+---
+
+# Wave 3 — native trigger pairs for area monitoring
+
+## 1. What the backlog asked for, and what PhysX actually allows
+
+The Wave 2 backlog described the migration as: emit `PxPairFlag::eTRIGGER_DEFAULT` for area pairs in the
+filter shader, translate `PxTriggerPair` events into `pending_area_events`, and rebuild the per-body override
+sets from those events instead of from overlap sets.
+
+Two things found while implementing it changed the plan:
+
+1. `PxShape.h`, `PxShapeFlag::eTRIGGER_SHAPE`: **"Trigger shapes will no longer send notification events for
+   interactions with other trigger shapes."** Every Godot area is a trigger shape, so area to area overlaps
+   can *not* come from `onTrigger()` in this PhysX version. The migration is therefore scoped to body to area
+   overlaps, which is the case that matters for cost: every monitored area used to run one full scene query
+   per step, while `area_monitor_callback` (the area to area one) is rare.
+2. `physx_filter_shader()` killed every pair that had a trigger shape in it
+   (`eKILL`, comment: "areas find their overlaps with scene queries, so trigger pairs are never needed").
+   That single line is why `onTrigger()` had never been able to fire, and it had to be fixed in the shader,
+   not in `pairFound()`: PhysX only calls `PxSimulationFilterCallback::pairFound()` when the shader returns
+   `eCALLBACK`/`eNOTIFY`.
+
+## 2. Implementation
+
+1. **Filter shader** (`physx_filter_shader`): an area/body pair is accepted with
+   `PxPairFlag::eTRIGGER_DEFAULT` when `(area mask & body layer) != 0` — the same `word0` layer / `word1`
+   mask fields the query filter uses, so monitoring and overlap queries agree on what overlaps. Pairs the
+   area does not accept stay `eKILL`, and area/area pairs stay `eKILL` too (nothing would report them).
+   Body/body filtering is untouched.
+2. **`onTrigger()`** records the raw `PxTriggerPair` (actors, shapes, enter/leave) into `trigger_events` and
+   drops the pairs that are reported because a shape is going away (their overlap was already invalidated).
+3. **`apply_trigger_events()`** runs right after `fetchResults()`, still on the stepping thread: it resolves
+   the actors through the server tables and calls `update_area_overlap()`, which keeps the per-area
+   `overlapping` set, applies Godot's mask rule and queues `AREA_BODY_ADDED` / `AREA_BODY_REMOVED` through
+   `queue_area_event()`. Delivery is unchanged: `flush_queries()` calls the callbacks on the main thread.
+4. **`poll_area_area_overlaps()`** replaces the monitoring part of the per-step query: only areas with an
+   `area_monitor_callback` query, and only area overlaps are diffed, so nothing is reported twice and an area
+   that only monitors bodies costs no query at all.
+5. **Pairs that PhysX drops silently.** PhysX destroys the trigger pairs of an actor or a shape when they are
+   rebuilt (scale change, geometry change, shape disable, leaving the space, free) and does not report a lost
+   touch for them. `invalidate_body_overlaps()` / `invalidate_area_overlaps()` are hooked into
+   `remove_body_actor()`, `remove_area_actor()`, both `attach_shape_to_actor()` overloads,
+   `body_remove_shape()` and `area_remove_shape()`: the bookkeeping is dropped and the removal reported,
+   and when only shapes were rebuilt the areas are marked to reseed so the overlaps that remain come back
+   with correct shape indices. The separate pruning loops that `free_body()` and `free_area()` used to carry
+   are gone: `remove_*_actor()` covers them and also reports the removal.
+6. **Callbacks installed later.** The trigger pair of a body is created with the actor, not with the
+   callback, so a callback installed while bodies are already inside would never see them.
+   `area_set_monitor_callback()` drops the body overlaps recorded for the previous callback and sets
+   `seed_pending`; the step then reports the current overlaps once. The query runs on the stepping thread
+   because the physics server may be stepping on its own worker.
+
+## 3. Behaviour that changed on purpose
+
+- A body that is freed, disabled, re-scaled or moved to another space inside an area is now reported as
+  `AREA_BODY_REMOVED`. Before, freeing a body dropped its overlap silently (the set kept a stale entry) and
+  the other cases were only noticed on the next step's query.
+- Installing a monitor callback while a body is already inside reports it on the next flush. The polling
+  implementation behaved the same way, so this is preserved behaviour, not a new one.
+- Area to area reporting is unchanged (post-step query, gated by `monitorable`).
+- Cost: a step no longer runs an overlap query per monitored area. The only monitoring query left is one per
+  area that has an `area_monitor_callback`. Areas that override gravity/damping still query once per step for
+  their influence set (unchanged, and only for areas that override something).
+
+## 4. Tests added
+
+- `Areas report bodies through PhysX trigger pairs` — enter, body leaving the space, re-entering, shape
+  disabled and enabled again, each asserted to produce exactly one added/removed event.
+- `Installing a monitor callback reports the bodies that are already inside` — no callback while the body is
+  inside, then installing the callback must report it once and its later exit once.
+- `Areas report other monitorable areas to the area monitor callback` — the retained query path: a
+  non-monitorable area is not reported, `monitorable` turns the pair on, turning it off reports a removal,
+  and areas never reach the body callback.
+
+## 5. Validation
+
+Filled in with the numbers of the executed round below.

@@ -264,6 +264,12 @@ struct PhysXArea3D {
 
 	Callable monitor_callback;
 	Callable area_monitor_callback;
+	// A monitor callback was installed while the area may already overlap bodies; the next step
+	// reports what is inside once (queries and shape refreshes only run on the stepping thread).
+	bool seed_pending = false;
+	// What has been reported to Godot for this area: body overlaps maintained from the trigger pairs
+	// of the scene, area overlaps from the post-step query. Kept so a repeated report is not sent
+	// twice and so a pair that PhysX drops silently is still reported as removed.
 	HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> overlapping;
 };
 
@@ -322,15 +328,24 @@ struct PhysXContactEvent {
 	PhysXContact3D contact;
 };
 
+// A raw trigger pair as reported by PhysX, kept until the actors and shapes are resolved on the
+// stepping thread right after fetchResults().
+struct PhysXTriggerEvent {
+	physx::PxActor *area_actor = nullptr;
+	physx::PxActor *other_actor = nullptr;
+	physx::PxShape *area_shape = nullptr;
+	physx::PxShape *other_shape = nullptr;
+	bool enter = false;
+};
+
 class PhysXSimulationEventCallback final : public physx::PxSimulationEventCallback {
 public:
 	PhysXPhysicsServer3D *server = nullptr;
 
 	void onContact(const physx::PxContactPairHeader &p_pair_header, const physx::PxContactPair *p_pairs, physx::PxU32 p_nb_pairs) override;
-	// Godot's areas are monitored by polling (see compute_area_overlaps()): the simulation filter
-	// suppresses every pair that does not have a body on both sides, so PhysX never produces trigger
-	// pairs and this callback cannot fire. It stays empty instead of pretending to report them.
-	void onTrigger(physx::PxTriggerPair *p_pairs, physx::PxU32 p_count) override {}
+	// Area monitoring: physx_filter_shader() accepts every pair that has an area on one side and
+	// flags it as a trigger, so PhysX reports the body overlap changes of Godot's areas here.
+	void onTrigger(physx::PxTriggerPair *p_pairs, physx::PxU32 p_count) override;
 	void onWake(physx::PxActor **p_actors, physx::PxU32 p_count) override {}
 	void onSleep(physx::PxActor **p_actors, physx::PxU32 p_count) override {}
 	void onAdvance(const physx::PxRigidBody *const *p_body_buffer, const physx::PxTransform *p_pose_buffer, const physx::PxU32 p_nb_bodies) override {}
@@ -426,6 +441,8 @@ class PhysXPhysicsServer3D final : public PhysicsServer3D {
 	physx::PxMaterial *trigger_material = nullptr;
 	// Contacts reported by the space that is being stepped.
 	LocalVector<PhysXContactEvent> contact_events;
+	// Trigger pairs reported by the step that just finished, resolved by apply_trigger_events().
+	LocalVector<PhysXTriggerEvent> trigger_events;
 
 public:
 	// Helpers shared with the direct-state implementations.
@@ -479,7 +496,17 @@ public:
 	void release_joints_for_body(PhysXBody3D *p_body);
 	void forget_joints_for_body(PhysXBody3D *p_body);
 	HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> compute_area_overlaps(PhysXArea3D *p_area, bool p_include_areas);
-	void fire_area_monitoring(PhysXArea3D *p_area, const HashSet<PhysXAreaOverlap, PhysXAreaOverlapHasher> &p_current);
+	// Body overlaps arrive as trigger pairs (see physx_filter_shader()), area overlaps are still
+	// queried because PhysX never reports trigger/trigger pairs.
+	void queue_trigger_events(const physx::PxTriggerPair *p_pairs, physx::PxU32 p_count);
+	void apply_trigger_events(PhysXSpace3D *p_space);
+	void update_area_overlap(PhysXArea3D *p_area, PhysXBody3D *p_body, physx::PxShape *p_body_shape, physx::PxShape *p_area_shape, bool p_enter);
+	void queue_area_event(PhysXArea3D *p_area, const PhysXAreaOverlap &p_overlap, int p_status);
+	void seed_area_overlaps(PhysXArea3D *p_area);
+	void drop_area_reports(PhysXArea3D *p_area, bool p_is_area);
+	void invalidate_body_overlaps(PhysXBody3D *p_body, int p_shape_index, bool p_reseed);
+	void invalidate_area_overlaps(PhysXArea3D *p_area, int p_shape_index, bool p_reseed);
+	void poll_area_area_overlaps(PhysXSpace3D *p_space);
 
 	// Free helpers (also used through free_rid).
 	void free_space(PhysXSpace3D *p_space);
